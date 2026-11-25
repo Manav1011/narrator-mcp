@@ -1,0 +1,46 @@
+{
+  "name": "agent-renderer-web",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "schema": "node scripts/build-schema.mjs",
+    "dev": "vite",
+    "build": "npm run schema && tsc && vite build"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@fontsource/ubuntu": "^5.3.0",
+    "@fontsource/ubuntu-mono": "^5.3.0",
+    "ajv": "^8.20.0",
+    "class-variance-authority": "^0.7.1",
+    "cmdk": "^1.1.1",
+    "cn": "^0.5.2",
+    "highlight.js": "^11.12.0",
+    "lucide-react": "^1.80.0",
+    "markdown-it": "^15.0.3",
+    "mermaid": "^12.3.0",
+    "radix-ui": "^1.8.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sonner": "^2.0.8",
+    "vega": "^6.4.0",
+    "vega-embed": "^7.4.0",
+    "vega-interpreter": "^2.3.2",
+    "vega-lite": "^6.5.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^26.6.9",
+    "@types/react": "^19.3.1",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  },
+  "type": "module",
+  "private": true
+}

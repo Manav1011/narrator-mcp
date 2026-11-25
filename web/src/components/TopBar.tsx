@@ -1,0 +1,63 @@
+import { ChevronLeft, ChevronRight, Copy, History } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { SidebarTrigger } from '@/components/ui/sidebar'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { getJson, type FullRender, type Session, type Summary } from '@/lib/data'
+import { copy, pad } from '@/lib/format'
+import { toast } from 'sonner'
+import { CopyId } from './CopyId'
+
+type Props = {
+  session?: Session; current?: Summary; position: number; total: number
+  onOlder?: () => void; onNewer?: () => void; onLatest?: () => void; onHistory: () => void
+}
+
+function IconButton({ label, children, ...props }: React.ComponentProps<typeof Button> & { label: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label={label} {...props}>{children}</Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+export function TopBar({ session, current, position, total, onOlder, onNewer, onLatest, onHistory }: Props) {
+  const copyMarkdown = async () => {
+    const full = await getJson<FullRender>(`/api/renders/${current!.id}`)
+    copy(full.markdown, 'Markdown')
+  }
+  return (
+    <header className="flex min-h-13 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2">
+      <SidebarTrigger aria-label="Show or hide sessions" />
+      <div className="min-w-40 flex-1">
+        <div className="truncate text-sm">
+          {session && <span className="text-muted-foreground">{session.name}{current && ' / '}</span>}
+          {current && <span className="text-foreground">#{pad(current.number)} {current.title}</span>}
+        </div>
+        {session && <CopyId id={session.id} label="Session ID" className="-ml-1" />}
+      </div>
+      {current && (
+        <div className="order-last flex w-full items-center gap-1 sm:order-none sm:w-auto">
+          <IconButton label="Previous render  [" disabled={!onOlder} onClick={onOlder}><ChevronLeft /></IconButton>
+          <span className="text-xs whitespace-nowrap text-muted-foreground">{position} of {total}</span>
+          <IconButton label="Next render  ]" disabled={!onNewer} onClick={onNewer}><ChevronRight /></IconButton>
+          <Button size="sm" variant="outline" disabled={!onLatest} onClick={onLatest}>Latest</Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="Copy menu"><Copy /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => void copyMarkdown().catch(() => toast.error('Could not copy markdown'))}>Copy markdown</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => copy(current.id, 'Render ID')}>Copy render ID</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => copy(`${location.origin}/s/${current.session_id}/r/${current.id}`, 'Link')}>Copy link</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      )}
+      <IconButton label="Show or hide history  H" onClick={onHistory}><History /></IconButton>
+    </header>
+  )
+}

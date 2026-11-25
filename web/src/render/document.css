@@ -1,0 +1,55 @@
+/* The document keeps its own CSS so it matches the approved preview.html. */
+.doc{--surface:#151515;--raised:#1F1F1F;--red:#D73535;--red-text:#EF6A6A;--text:#F5F5F5;--text-2:#B5B5B5;--line:#333333;--tint:#2A1A1A;max-width:900px;margin:0 auto;color:var(--text-2);font:16px/1.65 Ubuntu,system-ui,sans-serif}
+article.doc{background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.doc .band{background:var(--red);color:#fff;display:flex;justify-content:space-between;gap:16px;align-items:center;padding:16px 28px;font-weight:700}
+.doc .band small{font-size:13px;text-transform:uppercase;text-align:right;overflow-wrap:anywhere}
+.doc .band.foot{padding:12px 28px;font-size:13px;text-transform:uppercase}
+.doc .doc-main{padding:20px 28px 32px;overflow-wrap:break-word}
+.doc .eyebrow{color:var(--red-text);font-size:13px;font-weight:500;margin:0;text-transform:uppercase}
+.doc .doc-title{font-size:32px;line-height:1.25;margin:8px 0}
+.doc .subtitle{margin:0}
+.doc .head-rule{border:0;border-top:1px solid var(--line);margin:24px 0}
+.doc :is(h1,h2,h3,h4,h5,h6,strong,th){color:var(--text);font-weight:700}
+.doc p,.doc ul,.doc ol{margin:14px 0}
+.doc h1{font-size:28px;line-height:1.25;margin:32px 0 14px}
+.doc h2{font-size:23px;margin:40px 0 14px;padding-top:28px;border-top:1px solid var(--line);line-height:1.35}
+.doc .body>h2:first-child{margin-top:0;padding-top:0;border:0}
+.doc h3{font-size:17px;margin:26px 0 8px}
+.doc h3::before{content:"";display:inline-block;width:4px;height:.9em;background:var(--red);margin-right:10px;vertical-align:-1px}
+.doc h4{margin:20px 0 6px}
+.doc a{color:var(--red-text);text-decoration:underline}
+.doc img{max-width:100%}
+.doc ul{list-style:disc;padding-left:22px}
+.doc ol{list-style:decimal;padding-left:22px}
+.doc li{margin:4px 0}
+.doc li::marker{color:var(--red-text)}
+.doc li.task{list-style:none;margin-left:-22px}
+.doc li.task>p{display:inline}
+.doc li.task input{accent-color:var(--red);margin-right:9px}
+.doc hr{border:0;border-top:1px solid var(--line);margin:28px 0}
+.doc code{font-family:"Ubuntu Mono",monospace;font-size:.95em}
+.doc :not(pre)>code{background:var(--raised);border:1px solid var(--line);border-radius:5px;padding:1px 6px;color:var(--text)}
+.doc .card{background:var(--raised);border-radius:10px;margin:18px 0;overflow:hidden}
+.doc .card-head{display:flex;justify-content:space-between;padding:12px 16px 0;font-size:12px;font-weight:700;color:var(--red-text)}
+.doc .card-head span+span{color:var(--text-2);font-weight:400}
+.doc .card pre{margin:0;padding:12px 16px 16px;overflow-x:auto;color:var(--text);line-height:1.5}
+.doc .viz{padding:16px;overflow-x:auto;text-align:center;min-height:60px}
+.doc .viz svg{display:inline-block;height:auto;vertical-align:top}
+.doc .viz-error{color:var(--red-text);white-space:pre-wrap;text-align:left;border:1px dashed var(--red);border-radius:8px;padding:12px;font-size:14px}
+.doc :is(.hljs-keyword,.hljs-built_in,.hljs-literal,.hljs-meta,.hljs-selector-tag){color:var(--red-text)}
+.doc :is(.hljs-string,.hljs-number,.hljs-attr){color:var(--text-2)}
+.doc .hljs-comment{color:#8F8F8F;font-style:italic}
+.doc .hljs-title{color:#fff;font-weight:700}
+.doc .table-wrap{overflow-x:auto;margin:18px 0;border:1px solid var(--line);border-radius:10px}
+.doc table{border-collapse:collapse;width:100%;font-size:15px}
+.doc th,.doc td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+.doc th{background:var(--raised);border-bottom:2px solid var(--red)}
+.doc tr:last-child td{border-bottom:0}
+.doc blockquote{margin:18px 0;padding:2px 18px;border-left:3px solid var(--line)}
+.doc .callout{border:0;border-radius:10px;padding:12px 18px;background:var(--raised)}
+.doc .callout p{margin:4px 0}
+.doc .callout .label{font-size:13px;font-weight:700;color:var(--text)}
+.doc :is(.important,.warning,.caution).callout{background:var(--tint)}
+.doc :is(.important,.warning,.caution).callout .label{color:var(--red-text)}
+.doc .caution.callout{border-left:4px solid var(--red)}
+@media(max-width:600px){.doc .band,.doc .band.foot,.doc .doc-main{padding-left:16px;padding-right:16px}.doc .doc-title{font-size:26px}}
