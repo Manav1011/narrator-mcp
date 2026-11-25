@@ -29,7 +29,34 @@ CSP = (
 db = DB(Path(os.environ.get("AGENT_RENDERER_DB", Path.home() / ".agent-renderer" / "history.db")))
 validator = Validator(BASE_URL)
 viewers: set[asyncio.Queue] = set()
-mcp = FastMCP("agent-renderer")
+# Keep each under 2048 characters: Claude Code is understood to truncate longer text.
+# Instructions say WHEN and WHAT FORMAT; the render description is the syntax reference.
+INSTRUCTIONS = """Agent Renderer shows your answer as a styled document in the user's browser, because long
+or structured text is hard to read in a terminal.
+
+WHEN TO RENDER: explanations, plans, comparisons, reviews, reports, architecture or flows: anything
+longer than about 10 lines or with structure. Keep in the terminal: short answers, confirmations,
+progress notes, and questions the user must answer. If the user asks to render something, do it.
+
+FLOW: call start_session once per task and reuse its session_id. Then call render. On success, reply
+in the terminal with one or two lines (the takeaway, any question, the link); do not repeat the
+document. If the renderer is unavailable, answer in the terminal.
+
+WRITE FOR SCANNING: answer first, short sections, short paragraphs, only what helps the reader.
+
+PICK THE SIMPLEST FORM THAT FITS. Most renders need NO diagram or chart; never add one for decoration.
+- A few points or ordered steps: list
+- Items compared on several attributes: table
+- Branching flow, who-calls-whom, states, data relations: Mermaid diagram
+- Numbers where trend or size matters: chart (a few exact values: table). Only real data from your
+  work: never invent numbers; label examples as sample data.
+- One risk or key fact to notice: callout, at most 2-3 per document
+- Code, commands, config: fenced code, only the relevant lines
+One good visual beats several. Do not show the same information twice.
+
+Never send secrets, tokens or personal data: renders are saved and any local process can read them."""
+
+mcp = FastMCP("agent-renderer", instructions=INSTRUCTIONS)
 
 
 def publish(event: dict) -> None:
@@ -42,40 +69,47 @@ def start_session(
     name: Annotated[str, Field(min_length=1, max_length=120, description="Short sidebar label, e.g. project and task")],
     agent: Annotated[str | None, Field(max_length=60, description="Your agent name, e.g. Claude")] = None,
 ) -> dict:
-    """Start a renderer session. Call once per task, before the first render. Keep the session_id."""
+    """Start a renderer session. Call once per task, before the first render, and reuse the returned
+    session_id for every render in that task. Returns session_id and the dashboard url."""
     sid = db.create_session(name, agent)
     publish({"type": "session", "session_id": sid})
     return {"session_id": sid, "url": f"{BASE_URL}/s/{sid}"}
 
 
-RENDER_DESCRIPTION = """Show a markdown document to the user in the Agent Renderer web page.
+RENDER_DESCRIPTION = """Show a markdown document to the user in the Agent Renderer web page. Each call is a new complete
+document; earlier renders stay in history. The title is the page heading: do not repeat it with `#`.
 
-Use it for explanations, plans, comparisons and anything long.
-- After success, reply in the terminal with ONE line. Do not repeat the content.
-- If ok is false, fix the listed blocks and call again with the whole document. After 3 failed tries,
-  answer in the terminal instead.
-- Each call is a new complete document. The title is shown as the heading, so do not repeat it with `#`.
+MARKDOWN: ## starts a section (### subsection), bold, italic, ~~strike~~, `inline code`, links,
+lists, task lists (- [x] / - [ ]), tables, quotes, --- rule, fenced code with a language tag
+(python, ts, bash, json, sql, diff...). Single line breaks are kept.
+NOT supported: raw HTML, images, LaTeX math, footnotes.
 
-Supported: headings (## starts a section), lists, task lists, tables, links, quotes, highlighted code,
-callouts, Mermaid diagrams and Vega-Lite charts. Raw HTML is not rendered.
+CALLOUT: NOTE or TIP (grey); IMPORTANT, WARNING or CAUTION (red).
+> [!WARNING]
+> This deletes data.
 
-Callout (NOTE, TIP, IMPORTANT, WARNING or CAUTION):
-> [!IMPORTANT]
-> Validate requests first.
-
-Diagram (no %%{...}%% directives or frontmatter):
+DIAGRAM: ```mermaid: flowchart, sequenceDiagram, stateDiagram-v2, erDiagram, classDiagram, gantt,
+mindmap, pie. Keep to about 12 nodes; use flowchart TD beyond 4 steps in a row. Quote labels with
+punctuation: A["save()"]. No %%{...}%% directives, frontmatter, style or classDef colors.
 ```mermaid
-flowchart LR
-  A[Agent] --> B[Server]
+flowchart TD
+  A[Request] --> B{"Valid?"}
+  B -->|yes| C["save()"]
 ```
 
-Chart (JSON; inline data only, no urls; do not set colors, themes or config):
+CHART: ```vega-lite: strict JSON. Inline data.values only. No url, href, image mark, config or
+colors. Encoding fields must exist in the data. Name axes with "title"; "sort": null keeps data
+order; at most 5 color series. Group bars with "xOffset". Line points and dashes are automatic.
 ```vega-lite
-{"data":{"values":[{"day":"Mon","count":4},{"day":"Tue","count":7}]},
+{"data":{"values":[{"step":"build","sec":42},{"step":"test","sec":90}]},
  "mark":"bar",
- "encoding":{"x":{"field":"day","type":"nominal"},"y":{"field":"count","type":"quantitative"}}}
+ "encoding":{"x":{"field":"step","type":"nominal","sort":null},
+  "y":{"field":"sec","type":"quantitative","title":"Seconds"}}}
 ```
-"""
+
+LIMITS: 200 KB, 30 diagrams and charts. One bad block rejects the whole render and saves nothing:
+fix the blocks listed in errors (block number, line, message) and resend the whole document. After
+3 failures, answer in the terminal."""
 
 
 def failure(message: str) -> dict:
@@ -84,11 +118,11 @@ def failure(message: str) -> dict:
 
 @mcp.tool(description=RENDER_DESCRIPTION)
 async def render(
-    session_id: str,
-    title: Annotated[str, Field(min_length=1, max_length=200)],
-    markdown: Annotated[str, Field(min_length=1)],
-    subtitle: Annotated[str | None, Field(max_length=400)] = None,
-    section: Annotated[str | None, Field(max_length=80, description="Small label above the title")] = None,
+    session_id: Annotated[str, Field(description="From start_session")],
+    title: Annotated[str, Field(min_length=1, max_length=200, description="Short, specific page heading")],
+    markdown: Annotated[str, Field(min_length=1, description="The complete document body")],
+    subtitle: Annotated[str | None, Field(max_length=400, description="Optional one-sentence summary")] = None,
+    section: Annotated[str | None, Field(max_length=80, description="Optional small label above the title, e.g. PLAN or REVIEW")] = None,
 ) -> dict:
     if not db.has_session(session_id):
         return failure("Unknown session_id. Call start_session first.")

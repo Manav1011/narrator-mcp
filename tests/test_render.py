@@ -6,6 +6,7 @@ Set SHOTS=<dir> to save screenshots.
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -261,6 +262,7 @@ async def main(db: str):
 
             count = len(get("/api/renders"))
             await page.goto(BASE + f"/s/{s1}")
+            await expect(page.locator(".doc-title")).to_be_visible()  # loaded before we cut the server
             stop_server(server)
             await expect(page.get_by_text("Server disconnected. Reconnecting")).to_be_visible(timeout=10000)
             server = start_server(db)
@@ -297,6 +299,41 @@ async def empty_state(db: str):
         stop_server(server)
 
 
+async def descriptions(db: str):
+    """What agents read must not be truncated, and its examples must actually render."""
+    server = start_server(db)
+    try:
+        async with Client(BASE + "/mcp") as client:
+            instructions = client.instructions
+            tools = {t.name: t for t in await client.list_tools()}
+            for text in [instructions, *(t.description for t in tools.values())]:
+                assert text and len(text) <= 2048, len(text or "")
+            text = tools["render"].description
+            examples = re.findall(r"^```(?:mermaid|vega-lite)\n.*?^```$", text, re.M | re.S)
+            callout = re.search(r"^> \[!.*\n> .*$", text, re.M)
+            assert len(examples) == 2 and callout
+            sid = (await call(client, "start_session", name="docs"))["session_id"]
+            res = await call(client, "render", session_id=sid, title="examples",
+                             markdown="\n\n".join([callout[0], *examples]))
+            assert res["ok"], res
+            types = re.search(r"```mermaid: (.*?)\. Keep", text, re.S)[1].replace("\n", " ").split(", ")
+            starters = {
+                "flowchart": "flowchart TD\n A-->B", "sequenceDiagram": "sequenceDiagram\n A->>B: hi",
+                "stateDiagram-v2": "stateDiagram-v2\n [*] --> A", "erDiagram": "erDiagram\n A ||--o{ B : has",
+                "classDiagram": "classDiagram\n class A", "mindmap": "mindmap\n  root\n    a",
+                "gantt": "gantt\n dateFormat YYYY-MM-DD\n section s\n t :a, 2026-01-01, 3d",
+                "pie": 'pie\n "a": 3\n "b": 4',
+            }
+            res = await call(client, "render", session_id=sid, title="types",
+                             markdown="".join(fence("mermaid", starters[t]) for t in types))
+            assert res["ok"], res
+        for name, text in [("instructions", instructions), *((n, t.description) for n, t in tools.items())]:
+            print(f"     {name}: {len(text)} characters")
+        ok("descriptions fit the size limit; their examples and listed diagram types render")
+    finally:
+        stop_server(server)
+
+
 async def validator_recovery(db: str):
     sys.path.insert(0, str(ROOT))
     import validator as module
@@ -329,5 +366,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(empty_state(f"{tmp}/empty.db"))
         asyncio.run(main(f"{tmp}/test.db"))
+        asyncio.run(descriptions(f"{tmp}/descriptions.db"))
         asyncio.run(validator_recovery(f"{tmp}/recovery.db"))
     print("ALL PASSED")
