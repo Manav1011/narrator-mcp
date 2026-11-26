@@ -1,17 +1,24 @@
-import { Search } from 'lucide-react'
+import { ChevronRight, Search } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader,
-  SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton, useSidebar,
+  SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton, SidebarMenuSub,
+  SidebarMenuSubButton, SidebarMenuSubItem, useSidebar,
 } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { byDay, time } from '@/lib/format'
+import { byDay, pad, time } from '@/lib/format'
+import { useStored } from '@/lib/storage'
+import { cn } from '@/lib/utils'
 import type { Dashboard } from '@/lib/useDashboard'
 
 export function SessionsSidebar({ dash, onSearch }: { dash: Dashboard; onSearch: () => void }) {
-  const { data, connected, route, unread, openSession } = dash
+  const { data, connected, route, unread, openSession, openRender } = dash
+  // sessions are collapsed until the reader expands them; the choice is remembered
+  const [expanded, setExpanded] = useStored<string[]>('expanded', [])
+  const toggle = (id: string) =>
+    setExpanded(expanded.includes(id) ? expanded.filter((x) => x !== id) : [...expanded, id])
   const { setOpenMobile } = useSidebar()
   const unreadIn = (id: string) => data!.renders.filter((r) => r.session_id === id && unread.has(r.id)).length
 
@@ -40,28 +47,62 @@ export function SessionsSidebar({ dash, onSearch }: { dash: Dashboard; onSearch:
               {sessions.map((s) => {
                 const count = unreadIn(s.id)
                 const active = route.sessionId === s.id
+                const open = expanded.includes(s.id)
                 return (
                   <SidebarMenuItem key={s.id}>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <SidebarMenuButton
-                          isActive={active}
-                          aria-current={active ? 'true' : undefined}
-                          onClick={() => (openSession(s.id), setOpenMobile(false))}
-                          className="h-auto flex-col items-stretch gap-1 border-l-2 border-transparent py-2 data-[active=true]:border-primary"
-                        >
-                          <span className="flex items-center gap-2">
-                            <span className="min-w-0 flex-1 truncate text-foreground">{s.name}</span>
-                            {count > 0 && <Badge aria-label={`${count} unread`}>{count}</Badge>}
-                          </span>
-                          <span className="flex justify-between gap-2 text-xs font-normal text-muted-foreground">
-                            <span className="truncate">{s.agent ?? 'Agent'} · {s.render_count} {s.render_count === 1 ? 'render' : 'renders'}</span>
-                            <span>{time(s.last_activity)}</span>
-                          </span>
-                        </SidebarMenuButton>
-                      </TooltipTrigger>
-                      <TooltipContent side="right" className="font-mono">{s.id}</TooltipContent>
-                    </Tooltip>
+                    <div className="flex items-start gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => toggle(s.id)}
+                        aria-expanded={open}
+                        aria-label={`${open ? 'Hide' : 'Show'} renders in ${s.name}`}
+                        className="mt-2.5 shrink-0 rounded p-0.5 text-muted-foreground outline-hidden hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <ChevronRight className={cn('size-4 transition-transform duration-150', open && 'rotate-90')} />
+                      </button>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <SidebarMenuButton
+                            isActive={active}
+                            aria-current={active ? 'true' : undefined}
+                            onClick={() => (openSession(s.id), setOpenMobile(false))}
+                            className="h-auto min-w-0 flex-1 flex-col items-stretch gap-1 border-l-2 border-transparent py-2 data-[active=true]:border-primary"
+                          >
+                            <span className="flex items-center gap-2">
+                              <span className="min-w-0 flex-1 truncate text-foreground">{s.name}</span>
+                              {count > 0 && <Badge aria-label={`${count} unread`}>{count}</Badge>}
+                            </span>
+                            <span className="flex justify-between gap-2 text-xs font-normal text-muted-foreground">
+                              <span className="truncate">{s.agent ?? 'Agent'} · {s.render_count} {s.render_count === 1 ? 'render' : 'renders'}</span>
+                              <span className="shrink-0">{time(s.last_activity)}</span>
+                            </span>
+                          </SidebarMenuButton>
+                        </TooltipTrigger>
+                        <TooltipContent side="right" className="font-mono">{s.id}</TooltipContent>
+                      </Tooltip>
+                    </div>
+                    {open && (
+                      <SidebarMenuSub aria-label={`Renders in ${s.name}`} className="mr-0 ml-3 pr-0">
+                        {s.render_count === 0 && <li className="px-2 py-1 text-xs text-muted-foreground">No renders yet.</li>}
+                        {data.renders.filter((r) => r.session_id === s.id).map((r) => (
+                          <SidebarMenuSubItem key={r.id}>
+                            <SidebarMenuSubButton asChild isActive={route.renderId === r.id}>
+                              <button
+                                type="button"
+                                title={r.title}
+                                aria-current={route.renderId === r.id ? 'page' : undefined}
+                                onClick={() => (openRender(r), setOpenMobile(false))}
+                                className="w-full text-left data-[active=true]:text-foreground"
+                              >
+                                <span className="shrink-0 font-mono text-xs text-muted-foreground">#{pad(r.number)}</span>
+                                <span className="min-w-0 flex-1 truncate">{r.title}</span>
+                                {unread.has(r.id) && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Unread" />}
+                              </button>
+                            </SidebarMenuSubButton>
+                          </SidebarMenuSubItem>
+                        ))}
+                      </SidebarMenuSub>
+                    )}
                   </SidebarMenuItem>
                 )
               })}

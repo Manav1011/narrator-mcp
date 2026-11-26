@@ -7,7 +7,7 @@
 A local, shared MCP server. Any agent sends markdown (with diagrams and charts), and a web page shows it as a styled document, with history.
 
 **In v1:** sessions, validated rendering, live view, history, dark theme.
-**Not in v1:** accounts, cloud or LAN access, editing in the browser, export, KaTeX, deleting history.
+**Not in v1:** accounts, cloud or LAN access, editing in the browser, export other than PDF, KaTeX, deleting history.
 
 ## 2. Architecture
 
@@ -29,6 +29,8 @@ One Python process, bound to `127.0.0.1:8790` only.
 | `/api/sessions/{id}/renders` | List a session's renders (no markdown body) |
 | `/api/renders` | All render titles and IDs, for search |
 | `/api/renders/{id}` | One render, with markdown |
+| `/api/renders/{id}/pdf` | Download one render as an A4 PDF |
+| `/print` | Document-only page the server prints to PDF |
 | `/events` | SSE stream announcing new sessions and renders |
 | `/validate` | Blank page the validator loads |
 | `/assets/*` | Built JS, CSS, fonts |
@@ -60,6 +62,17 @@ The `render` description must tell the agent:
 - On errors, fix the listed blocks and call again. After 3 failed tries, answer in the terminal.
 - Supported blocks, with one short example each of `mermaid`, `vega-lite` and a callout.
 - Charts use inline data only. Do not set colors or themes.
+
+### `get_render(render_id, offset=None, limit=None, search=None, outline=False)`
+- Alone: the first 200 lines. Otherwise use one of `outline`, `search` (plain text, 3 lines of context, up to 20 matches) or `offset`/`limit`.
+- Lines are returned as `number<TAB>text`, with version, title, subtitle, section and total lines. Output is capped at 20,000 characters.
+
+### `update_render(render_id, edits=None, title=None, subtitle=None, section=None)`
+- `edits`: list of `{old_text, new_text, replace_all}`. `old_text` must match exactly once unless `replace_all`. Edits run in order on the latest content; updates are processed one at a time.
+- All or nothing: a failed edit or failed validation saves nothing.
+- Success returns the new version and the changed lines. The render keeps its ID and link.
+- There is no base version check: a later title change replaces an earlier one.
+- Every earlier version is kept. The dashboard shows the latest, and offers earlier ones for viewing, markdown copy and PDF.
 
 ## 4. Markdown support
 
@@ -107,7 +120,9 @@ Agent content is untrusted.
 
 ```
 sessions(id TEXT PK, name TEXT, agent TEXT, created_at TEXT)
-renders(id TEXT PK, session_id TEXT FK, number INTEGER, title TEXT,
+render_versions(render_id TEXT FK, version INTEGER, title, subtitle, section, markdown,
+                updated_at, PK(render_id, version))     -- earlier versions
+renders(id TEXT PK, session_id TEXT FK, number INTEGER, title TEXT, version INTEGER, updated_at TEXT,
         subtitle TEXT, section TEXT, markdown TEXT, created_at TEXT,
         UNIQUE(session_id, number))
 ```
@@ -140,7 +155,7 @@ renders(id TEXT PK, session_id TEXT FK, number INTEGER, title TEXT,
 
 | Zone | Contents |
 |---|---|
-| Sessions (left, 260 px) | Name, agent, last activity, render count, unread count, live connection status. Newest activity first, grouped by day |
+| Sessions (left, 260 px) | A tree. Each session shows name, agent, last activity, render count and unread count; its renders appear under it only when expanded (collapsed by default, remembered). Newest activity first, grouped by day. Live connection status below |
 | Top bar | Session name, render number and title, previous and next, position, Latest button, copy menu |
 | Document (center) | About 900 px maximum. Scrolls on its own |
 | History (right, 280 px) | Timeline of the selected session, newest first: number, title, time, render ID. Current one highlighted, latest one tagged |
@@ -182,6 +197,7 @@ Single-key shortcuts are off while typing or while a dialog is open.
 - Skeletons while loading, with no layout jumps.
 - Designed states for: no sessions (show the connect command with a copy button), session with no renders, server disconnected, unknown link, broken block.
 - Copy menu: markdown, render ID, link.
+- Download PDF button for the shown render: A4, dark theme, made by the headless browser (30 s limit).
 - Focus rings, full keyboard navigation, labels on icon buttons.
 - Both side panels collapse. Remember their state. On narrow screens they open as drawers.
 

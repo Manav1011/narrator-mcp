@@ -40,6 +40,7 @@ export function HistoryList({ renders, currentId, unread, onOpen }: Props) {
                 <div className="flex items-center gap-1 px-1 pb-1.5">
                   <span className="px-1 text-xs text-muted-foreground">{time(r.created_at)}</span>
                   <CopyId id={r.id} label="Render ID" />
+                  {r.version > 1 && <span className="ml-auto pr-1 font-mono text-xs text-muted-foreground">v{r.version}</span>}
                 </div>
               </li>
             ))}

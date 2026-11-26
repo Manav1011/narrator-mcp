@@ -1,15 +1,17 @@
-import { ChevronLeft, ChevronRight, Copy, History } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Copy, Download, History, Loader2 } from 'lucide-react'
+import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { getJson, type FullRender, type Session, type Summary } from '@/lib/data'
-import { copy, pad } from '@/lib/format'
+import { getJson, renderUrl, type FullRender, type Session, type Summary } from '@/lib/data'
+import { copy, downloadPdf, pad } from '@/lib/format'
 import { toast } from 'sonner'
 import { CopyId } from './CopyId'
 
 type Props = {
   session?: Session; current?: Summary; position: number; total: number
+  oldVersion?: number; onVersion: (version?: number) => void
   onOlder?: () => void; onNewer?: () => void; onLatest?: () => void; onHistory: () => void
 }
 
@@ -24,9 +26,15 @@ function IconButton({ label, children, ...props }: React.ComponentProps<typeof B
   )
 }
 
-export function TopBar({ session, current, position, total, onOlder, onNewer, onLatest, onHistory }: Props) {
+export function TopBar({ session, current, position, total, oldVersion, onVersion, onOlder, onNewer, onLatest, onHistory }: Props) {
+  const [exporting, setExporting] = useState(false)
+  const exportPdf = async () => {
+    setExporting(true)
+    await downloadPdf(current!.id, oldVersion).catch(() => toast.error('Could not create the PDF. Check that the server is running.'))
+    setExporting(false)
+  }
   const copyMarkdown = async () => {
-    const full = await getJson<FullRender>(`/api/renders/${current!.id}`)
+    const full = await getJson<FullRender>(renderUrl(current!.id, oldVersion))
     copy(full.markdown, 'Markdown')
   }
   return (
@@ -45,6 +53,23 @@ export function TopBar({ session, current, position, total, onOlder, onNewer, on
           <span className="text-xs whitespace-nowrap text-muted-foreground">{position} of {total}</span>
           <IconButton label="Next render  ]" disabled={!onNewer} onClick={onNewer}><ChevronRight /></IconButton>
           <Button size="sm" variant="outline" disabled={!onLatest} onClick={onLatest}>Latest</Button>
+          {current.version > 1 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="sm" aria-label="Version history" className="font-mono">v{oldVersion ?? current.version}</Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-h-72">
+                {Array.from({ length: current.version }, (_, i) => current.version - i).map((v) => (
+                  <DropdownMenuItem key={v} onSelect={() => onVersion(v === current.version ? undefined : v)}>
+                    Version {v}{v === current.version && ' (latest)'}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          <IconButton label="Download PDF" disabled={exporting} onClick={exportPdf}>
+            {exporting ? <Loader2 className="animate-spin" /> : <Download />}
+          </IconButton>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon-sm" aria-label="Copy menu"><Copy /></Button>

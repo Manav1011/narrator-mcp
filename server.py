@@ -2,15 +2,17 @@
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 from typing import Annotated
 
 from fastmcp import FastMCP
-from pydantic import Field
+from pydantic import BaseModel, Field
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
+import editing
 from db import DB
 from validator import ValidationUnavailable, Validator
 
@@ -29,6 +31,8 @@ CSP = (
 db = DB(Path(os.environ.get("AGENT_RENDERER_DB", Path.home() / ".agent-renderer" / "history.db")))
 validator = Validator(BASE_URL)
 viewers: set[asyncio.Queue] = set()
+# ponytail: one lock for all updates (one process); use per-render locks if updates ever queue up
+update_lock = asyncio.Lock()
 # Keep each under 2048 characters: Claude Code is understood to truncate longer text.
 # Instructions say WHEN and WHAT FORMAT; the render description is the syntax reference.
 INSTRUCTIONS = """Agent Renderer shows your answer as a styled document in the user's browser, because long
@@ -41,6 +45,9 @@ progress notes, and questions the user must answer. If the user asks to render s
 FLOW: call start_session once per task and reuse its session_id. Then call render. On success, reply
 in the terminal with one or two lines (the takeaway, any question, the link); do not repeat the
 document. If the renderer is unavailable, answer in the terminal.
+
+CHANGING A DOCUMENT: to fix or extend one that already exists (the user may give its r_ id), use
+get_render to read only the part you need, then update_render. Do not resend it with render.
 
 WRITE FOR SCANNING: answer first, short sections, short paragraphs, only what helps the reader.
 
@@ -77,7 +84,7 @@ def start_session(
 
 
 RENDER_DESCRIPTION = """Show a markdown document to the user in the Agent Renderer web page. Each call is a new complete
-document; earlier renders stay in history. The title is the page heading: do not repeat it with `#`.
+document; to change an existing one use update_render. The title is the page heading: do not repeat it with `#`.
 
 MARKDOWN: ## starts a section (### subsection), bold, italic, ~~strike~~, `inline code`, links,
 lists, task lists (- [x] / - [ ]), tables, quotes, --- rule, fenced code with a language tag
@@ -145,6 +152,102 @@ async def render(
     }
 
 
+@mcp.tool
+def get_render(
+    render_id: Annotated[str, Field(description="r_ id, from render or copied from the dashboard")],
+    offset: Annotated[int | None, Field(ge=1, description="First line to read")] = None,
+    limit: Annotated[int | None, Field(ge=1, le=1000, description="Number of lines to read")] = None,
+    search: Annotated[str | None, Field(min_length=1, max_length=500, description="Plain text to find")] = None,
+    outline: Annotated[bool, Field(description="List headings, diagrams and charts with line numbers")] = False,
+) -> dict:
+    """Read a saved render, or just part of it. With only render_id, returns the first 200 lines.
+    For long documents use ONE of: outline=true (find the part), search (matching lines with context),
+    or offset/limit (a line range). Lines come as 'number<TAB>text'; the number and tab are not part of
+    the document, so leave them out of update_render's old_text."""
+    row = db.render(render_id)
+    if not row:
+        return failure("Unknown render_id.")
+    if (outline) + (search is not None) + (offset is not None or limit is not None) > 1:
+        return failure("Use only one of outline, search, or offset/limit.")
+    try:
+        if outline:
+            part = editing.outline(row["markdown"])
+        elif search is not None:
+            part = editing.search_lines(row["markdown"], search)
+        else:
+            part = editing.read_lines(row["markdown"], offset or 1, limit or editing.DEFAULT_LIMIT)
+    except editing.EditError as e:
+        return failure(str(e))
+    details = {key: row[key] for key in ("session_id", "number", "version", "title", "subtitle", "section")}
+    return {"ok": True, "render_id": render_id, **details, "total_lines": row["markdown"].count("\n") + 1, **part}
+
+
+class Edit(BaseModel):
+    old_text: str = Field(min_length=1, description="Exact text to replace, without line numbers")
+    new_text: str = Field(description="Replacement text. Empty deletes old_text")
+    replace_all: bool = Field(False, description="Replace every match instead of requiring exactly one")
+
+
+@mcp.tool
+async def update_render(
+    render_id: Annotated[str, Field(description="r_ id of the render to change")],
+    edits: Annotated[list[Edit] | None, Field(max_length=50, description="Text replacements, applied in order")] = None,
+    title: Annotated[str | None, Field(min_length=1, max_length=200, description="New title")] = None,
+    subtitle: Annotated[str | None, Field(max_length=400, description="New subtitle; empty removes it")] = None,
+    section: Annotated[str | None, Field(max_length=80, description="New section label; empty removes it")] = None,
+) -> dict:
+    """Change an existing render without resending it. Works like a code editor's replace: each old_text
+    must match the markdown exactly once (or set replace_all). To add content, put nearby text in
+    old_text and repeat it in new_text with the addition. To delete, use an empty new_text.
+    All or nothing: if any edit fails or the result has a bad diagram or chart, nothing is saved.
+    The render keeps its id and link; the user can still view earlier versions. Markdown rules are
+    the same as for render. Returns the new version and the changed lines."""
+    async with update_lock:  # edits always apply to the latest content, one update at a time
+        row = db.render(render_id)
+        if not row:
+            return failure("Unknown render_id.")
+        try:
+            markdown = editing.apply_edits(row["markdown"], edits or [])
+        except editing.EditError as e:
+            return failure(f"{e} Nothing was saved.")
+        new = {
+            "title": row["title"] if title is None else title,
+            "subtitle": row["subtitle"] if subtitle is None else subtitle or None,
+            "section": row["section"] if section is None else section or None,
+            "markdown": markdown,
+        }
+        if all(new[key] == row[key] for key in new):
+            return failure("Nothing to change.")
+        if not markdown.strip():
+            return failure("The document would be empty. Nothing was saved.")
+        if len(markdown.encode()) > MAX_MARKDOWN_BYTES:
+            return failure("Markdown is larger than 200 KB. Nothing was saved.")
+        if markdown != row["markdown"]:
+            try:
+                errors = await validator.validate(markdown)
+            except ValidationUnavailable as e:
+                return failure(f"{e} Nothing was saved.")
+            if errors:  # block and line numbers refer to the edited document
+                return {"ok": False, "errors": errors}
+        saved = db.update_render(render_id, row["version"], **new)
+    publish({"type": "update", "id": render_id, "session_id": saved["session_id"], "version": saved["version"]})
+    return {
+        "ok": True,
+        "render_id": render_id,
+        "version": saved["version"],
+        "url": f"{BASE_URL}/s/{saved['session_id']}/r/{render_id}",
+        "viewers": len(viewers),
+        "total_lines": markdown.count("\n") + 1,
+        "changed": editing.changed_lines(row["markdown"], markdown),
+    }
+
+
+def asked_version(request: Request) -> int | None:
+    """?version=N, or None for the latest. Anything that is not a version number matches nothing."""
+    raw = request.query_params.get("version")
+    return None if raw is None else int(raw) if raw.isdecimal() and len(raw) < 10 else 0
+
+
 def page(name: str):
     file = DIST / name
     if not file.is_file():
@@ -165,6 +268,11 @@ async def deep_link(request: Request):
 @mcp.custom_route("/validate", methods=["GET"])
 async def validate_page(request: Request):
     return page("validate.html")
+
+
+@mcp.custom_route("/print", methods=["GET"])
+async def print_page(request: Request):
+    return page("print.html")
 
 
 @mcp.custom_route("/assets/{name}", methods=["GET"])
@@ -195,8 +303,24 @@ async def api_renders(request: Request):
 
 @mcp.custom_route("/api/renders/{rid}", methods=["GET"])
 async def api_render(request: Request):
-    row = db.render(request.path_params["rid"])
+    row = db.render(request.path_params["rid"], asked_version(request))
     return JSONResponse(row) if row else JSONResponse({"error": "Unknown render"}, 404)
+
+
+@mcp.custom_route("/api/renders/{rid}/pdf", methods=["GET"])
+async def api_render_pdf(request: Request):
+    row = db.render(request.path_params["rid"], asked_version(request))
+    if not row:
+        return JSONResponse({"error": "Unknown render"}, 404)
+    try:
+        pdf = await validator.pdf(row["id"], row["version"])
+    except ValidationUnavailable as e:
+        return JSONResponse({"error": str(e)}, 503)
+    slug = re.sub(r"[^a-z0-9]+", "-", row["title"].lower()).strip("-")[:60] or "render"
+    if row["version"] != row["latest_version"]:
+        slug += f"-v{row['version']}"
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{row["number"]:03d}-{slug}.pdf"'})
 
 
 @mcp.custom_route("/events", methods=["GET"])

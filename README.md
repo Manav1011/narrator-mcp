@@ -41,9 +41,19 @@ Suggested agent rule (for example in `CLAUDE.md`):
 |---|---|---|
 | `start_session` | `name`, `agent?` | `session_id`, `url` |
 | `render` | `session_id`, `title`, `markdown`, `subtitle?`, `section?` | `ok`, `render_id`, `number`, `url`, `viewers`, or `errors` |
+| `get_render` | `render_id`, and one of `offset`/`limit`, `search`, `outline` | Numbered lines and document details |
+| `update_render` | `render_id`, `edits?` (`old_text`, `new_text`, `replace_all?`), `title?`, `subtitle?`, `section?` | New `version` and changed lines, or `errors` |
+
+Edits keep the render's ID and link. Earlier versions are kept and can be viewed from the `v2` menu in
+the dashboard. Copy a render ID from the dashboard and ask your agent to change that document.
 
 Every diagram and chart is rendered in headless Chromium before saving. One error rejects the whole
 render. A pass does not guarantee that a diagram is readable or a chart is correct.
+
+## PDF download
+
+Open any render and press the download button in the top bar. The PDF is A4 and keeps the dark theme.
+Wide diagrams are scaled down to fit the page.
 
 ## Settings and data
 

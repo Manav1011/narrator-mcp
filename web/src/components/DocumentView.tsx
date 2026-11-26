@@ -1,32 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { getJson, type FullRender } from '@/lib/data'
-import { pad } from '@/lib/format'
-import { mountVisuals, toHtml } from '@/render'
+import { getJson, renderUrl, type FullRender } from '@/lib/data'
+import { Article } from './Article'
 import { DocumentSkeleton, Message } from './States'
 
 // scroll position per render, kept while the page is open
 const scrollMemory = new Map<string, number>()
 
-function Body({ markdown, onReady }: { markdown: string; onReady: () => void }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const el = ref.current!
-    let cancelled = false
-    let cleanup = () => {}
-    el.innerHTML = toHtml(markdown) // safe: raw HTML is disabled in the markdown renderer
-    onReady()
-    mountVisuals(el, () => cancelled).then((done) => {
-      if (cancelled) return done()
-      cleanup = done
-      onReady()
-    })
-    return () => ((cancelled = true), cleanup())
-  }, [markdown]) // eslint-disable-line react-hooks/exhaustive-deps
-  return <div className="body" ref={ref} />
+type Props = {
+  renderId: string; sessionId: string; sessionName: string
+  latestVersion?: number // changes when the render is edited, so it is fetched again
+  oldVersion?: number // set while the reader is looking at an earlier version
 }
 
-export function DocumentView({ renderId, sessionId, sessionName }: { renderId: string; sessionId: string; sessionName: string }) {
+export function DocumentView({ renderId, sessionId, sessionName, latestVersion, oldVersion }: Props) {
   const [state, setState] = useState<{ doc?: FullRender; error?: 'missing' | 'failed' }>({})
   const [attempt, setAttempt] = useState(0)
   const scroller = useRef<HTMLDivElement>(null)
@@ -35,17 +22,17 @@ export function DocumentView({ renderId, sessionId, sessionName }: { renderId: s
   useEffect(() => {
     let stale = false
     setState((s) => ({ doc: s.doc })) // keep the old document on screen to avoid layout jumps
-    getJson<FullRender>(`/api/renders/${encodeURIComponent(renderId)}`)
+    getJson<FullRender>(renderUrl(renderId, oldVersion))
       .then((doc) => !stale && setState(doc.session_id === sessionId ? { doc } : { error: 'missing' }))
       .catch((e) => !stale && setState({ error: e.status === 404 ? 'missing' : 'failed' }))
     return () => void (stale = true)
-  }, [renderId, sessionId, attempt])
+  }, [renderId, sessionId, attempt, latestVersion, oldVersion])
 
   const { doc, error } = state
 
   useLayoutEffect(() => {
     touched.current = false
-  }, [doc?.id])
+  }, [doc?.id, doc?.version])
 
   // restore now and again once diagrams have taken their space, unless the reader already scrolled
   const restore = () => {
@@ -75,20 +62,7 @@ export function DocumentView({ renderId, sessionId, sessionName }: { renderId: s
       ) : !doc ? (
         <DocumentSkeleton />
       ) : (
-        <article className="doc" key={doc.id}>
-          <div className="band">
-            <span>DOCS / {pad(doc.number)}</span>
-            <small>{sessionName}</small>
-          </div>
-          <div className="doc-main">
-            {doc.section && <p className="eyebrow">{doc.section}</p>}
-            <h1 className="doc-title">{doc.title}</h1>
-            {doc.subtitle && <p className="subtitle">{doc.subtitle}</p>}
-            <hr className="head-rule" />
-            <Body markdown={doc.markdown} onReady={restore} />
-          </div>
-          <div className="band foot">End of section — {pad(doc.number)}</div>
-        </article>
+        <Article key={`${doc.id}:${doc.version}`} doc={doc} sessionName={sessionName} onLayout={restore} />
       )}
     </div>
   )

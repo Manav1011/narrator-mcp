@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { getJson, type Session, type Summary } from './data'
+import { getJson, readKey, type Session, type Summary } from './data'
 import { load, save } from './storage'
 
 /** 'all' follows every session, a session id follows one, null means following is paused. */
@@ -90,10 +90,10 @@ export function useDashboard() {
 
   useEffect(() => {
     if (!renders) return
-    const current = nav.route.renderId
+    const current = renders.find((r) => r.id === nav.route.renderId)
     setRead((old) => {
-      if (!old) return new Set(renders.map((r) => r.id)) // first visit: nothing is unread
-      return current && !old.has(current) ? new Set(old).add(current) : old
+      if (!old) return new Set(renders.map(readKey)) // first visit: nothing is unread
+      return current && !old.has(readKey(current)) ? new Set(old).add(readKey(current)) : old
     })
   }, [renders, nav.route.renderId])
   useEffect(() => {
@@ -101,7 +101,7 @@ export function useDashboard() {
   }, [read])
 
   const unread = useMemo(
-    () => new Set((renders ?? []).filter((r) => read && !read.has(r.id)).map((r) => r.id)),
+    () => new Set((renders ?? []).filter((r) => read && !read.has(readKey(r))).map((r) => r.id)),
     [renders, read],
   )
 

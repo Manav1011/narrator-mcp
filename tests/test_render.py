@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -122,7 +123,7 @@ async def main(db: str):
         context.on("request", lambda r: r.url.startswith(("http://", "https://")) and not r.url.startswith(BASE) and external.append(r.url))
         try:
             async with Client(BASE + "/mcp") as a, Client(BASE + "/mcp") as b:
-                assert sorted(t.name for t in await a.list_tools()) == ["render", "start_session"]
+                assert sorted(t.name for t in await a.list_tools()) == ["get_render", "render", "start_session", "update_render"]
                 s1 = (await call(a, "start_session", name="API design", agent="Claude"))["session_id"]
                 s2 = (await call(b, "start_session", name="Bug hunt", agent="Pi"))["session_id"]
 
@@ -193,11 +194,33 @@ async def main(db: str):
                 await expect(page.locator(".doc-title")).to_have_text("Third plan")
                 ok("links survive refresh and back/forward; [ ] L work")
 
-                await page.get_by_role("button", name="Bug hunt").click()
+                await page.get_by_role("button", name=re.compile("^Bug hunt")).click()
                 await expect(page.locator(".doc-title")).to_have_text("P" + str(next(i for i, r in enumerate(same) if r["number"] == 6)))
-                await page.get_by_role("button", name="API design").click()
+                await page.get_by_role("button", name=re.compile("^API design")).click()
                 await expect(page.locator(".doc-title")).to_have_text("Third plan")
                 ok("clicking a session shows its latest render")
+
+                sidebar = page.locator("[data-slot=sidebar]")
+                tree = sidebar.get_by_role("list", name="Renders in Bug hunt")
+                await expect(sidebar.get_by_role("list", name=re.compile("^Renders in"))).to_have_count(0)
+                await sidebar.get_by_role("button", name="Show renders in Bug hunt").click()
+                await expect(tree.get_by_role("button")).to_have_count(6)
+                await expect(page.locator(".doc-title")).to_have_text("Third plan")  # expanding does not navigate
+                await tree.get_by_role("button", name="Other work").click()
+                await expect(page.locator(".doc-title")).to_have_text("Other work")
+                panel = page.get_by_role("complementary", name="History")
+                await expect(panel.locator("li")).to_have_count(6)  # history follows the selected session
+                await page.reload()
+                await expect(tree.get_by_role("button")).to_have_count(6)
+                if SHOTS:
+                    await sidebar.get_by_role("button", name="Show renders in API design").click()
+                    await page.screenshot(path=f"{SHOTS}/tree.png")
+                    await sidebar.get_by_role("button", name="Hide renders in API design").click()
+                await sidebar.get_by_role("button", name="Hide renders in Bug hunt").click()
+                await expect(tree).to_have_count(0)
+                await sidebar.get_by_role("button", name=re.compile("^API design")).click()
+                await expect(page.locator(".doc-title")).to_have_text("Third plan")
+                ok("sidebar tree: collapsed by default, expands per session, remembered")
 
                 await page.keyboard.press("Control+k")
                 search = page.get_by_role("dialog")
@@ -217,6 +240,18 @@ async def main(db: str):
                 await expect(page.get_by_text("Markdown copied")).to_be_visible()
                 assert await page.evaluate("navigator.clipboard.readText()") == GOOD
                 ok("search, history toggle (remembered), ID and markdown copy work")
+
+                async with page.expect_download() as started:
+                    await page.get_by_role("button", name="Download PDF").click()
+                download = await started.value
+                assert download.suggested_filename == "001-first-plan.pdf", download.suggested_filename
+                pdf = Path(await download.path()).read_bytes()
+                assert pdf.startswith(b"%PDF") and len(pdf) > 10_000
+                if SHOTS:
+                    await download.save_as(f"{SHOTS}/export.pdf")
+                assert status("/api/renders/r_missing/pdf") == 404
+                assert status(f"/api/renders/{r1['render_id']}/pdf", {"Origin": "https://evil.example"}) == 403
+                ok("any render downloads as a PDF")
 
                 hostile = await call(a, "render", session_id=s1, title="Hostile", markdown=HOSTILE)
                 assert hostile["ok"], hostile
@@ -241,7 +276,7 @@ async def main(db: str):
                 await expect(page.get_by_role("dialog")).to_have_count(0)
                 await expect(page.locator(".doc-title")).to_have_text("Third plan")
                 await page.get_by_role("button", name="Show or hide sessions").click()
-                await page.get_by_role("dialog").get_by_role("button", name="Bug hunt").click()
+                await page.get_by_role("dialog").get_by_role("button", name=re.compile("^Bug hunt")).click()
                 await expect(page.get_by_role("dialog")).to_have_count(0)
                 ok("narrow screen: no sideways scroll, both drawers work")
                 await page.set_viewport_size({"width": 1440, "height": 900})
@@ -297,6 +332,118 @@ async def empty_state(db: str):
         ok("first-run state shows the connect command")
     finally:
         stop_server(server)
+
+
+LONG = (
+    "## Intro\n" + "".join(f"filler {i}\n" for i in range(1, 301)) + "## Options\n| a | b |\n|---|---|\n| token | 1 |\n\n"
+    + fence("mermaid", "flowchart LR\n  A-->B") + "## Code\n```python\n# not a heading\n```\nsame\nsame"
+)
+
+
+async def editing_tools(db: str):
+    """get_render, update_render, version history, and upgrading a database from the first release."""
+    old = sqlite3.connect(db)
+    old.executescript(
+        "CREATE TABLE sessions(id TEXT PRIMARY KEY, name TEXT NOT NULL, agent TEXT, created_at TEXT NOT NULL);"
+        "CREATE TABLE renders(id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), number INTEGER NOT NULL,"
+        " title TEXT NOT NULL, subtitle TEXT, section TEXT, markdown TEXT NOT NULL, created_at TEXT NOT NULL,"
+        " UNIQUE(session_id, number));"
+        "INSERT INTO sessions VALUES('s_old','Old session',NULL,'2026-01-01T00:00:00+00:00');"
+        "INSERT INTO renders VALUES('r_old','s_old',1,'Old render',NULL,NULL,'kept text','2026-01-01T00:00:00+00:00');"
+    )
+    old.commit()
+    old.close()
+    server = start_server(db)
+    try:
+        async with Client(BASE + "/mcp") as client:
+            kept = await call(client, "get_render", render_id="r_old")
+            assert (kept["version"], kept["content"]) == (1, "1\tkept text"), kept
+            sid = (await call(client, "start_session", name="Editing"))["session_id"]
+            made = await call(client, "render", session_id=sid, title="Long doc", subtitle="sub", markdown=LONG)
+            assert made["ok"] and (await call(client, "render", session_id="s_old", title="after upgrade", markdown="x"))["number"] == 2
+            rid = made["render_id"]
+            ok("a first-release database is upgraded and keeps its renders")
+
+            read = lambda **kw: call(client, "get_render", render_id=rid, **kw)
+            first = await read()
+            assert first["content"].startswith("1\t## Intro\n2\tfiller 1\n") and "200\t" in first["content"]
+            assert "201\t" not in first["content"] and "offset=201" in first["note"]
+            part = await read(offset=302, limit=2)
+            assert part["content"] == "302\t## Options\n303\t| a | b |", part
+            found = await read(search="TOKEN")
+            assert found["matching_lines"] == [305] and "302\t## Options" in found["content"]
+            tree = (await read(outline=True))["content"]
+            assert "302\t## Options" in tree and "307-310\tmermaid block" in tree and "not a heading" not in tree, tree
+            assert not (await read(outline=True, search="a"))["ok"]
+            assert not (await read(offset=9999))["ok"]
+            assert not (await call(client, "get_render", render_id="r_nope"))["ok"]
+            ok("get_render reads by default, line range, search and outline")
+
+            edit = lambda **kw: call(client, "update_render", render_id=rid, **kw)
+            change = lambda old, new, **kw: {"old_text": old, "new_text": new, **kw}
+            for edits, expected in [
+                ([change("nowhere", "x")], "not found"),
+                ([change("same", "x")], "matched 2 times, at lines"),
+                ([change("same", "same")], "are the same"),
+                ([change("| token | 1 |", "| token | 2 |"), change("nowhere", "x")], "Edit 2"),
+                ([change("A-->B", "A-->")], "Parse error"),
+                ([change(LONG, "")], "empty"),
+            ]:
+                res = await edit(edits=edits)
+                assert not res["ok"] and expected in res["errors"][0]["message"], (expected, res)
+            assert not (await edit())["ok"] and not (await edit(title="Long doc"))["ok"]
+            assert (await read())["version"] == 1 and db_markdown(rid) == LONG
+            ok("a failing edit or broken result saves nothing")
+
+            res = await edit(edits=[change("| token | 1 |", "| token | 2 |"), change("| token | 2 |", "| token | 3 |")])
+            assert res["ok"] and res["version"] == 2 and res["url"] == made["url"], res
+            assert "305\t| token | 3 |" in res["changed"] and "filler" not in res["changed"], res["changed"]
+            res = await edit(edits=[change("same", "changed", replace_all=True)], title="Renamed", subtitle="")
+            assert res["ok"] and res["version"] == 3, res
+            res = await edit(edits=[change("filler 7\n", "")])  # delete
+            assert res["ok"] and res["total_lines"] == LONG.count("\n"), res
+            both = await asyncio.gather(edit(edits=[change("filler 8\n", "eight\n")]), edit(edits=[change("filler 9\n", "nine\n")]))
+            assert sorted(r["version"] for r in both) == [5, 6], both
+            assert "eight\nnine\n" in db_markdown(rid)
+            now = await read()
+            assert (now["title"], now["subtitle"], now["version"]) == ("Renamed", None, 6)
+            one = get(f"/api/renders/{rid}?version=1")
+            assert (one["markdown"], one["title"], one["subtitle"], one["latest_version"]) == (LONG, "Long doc", "sub", 6)
+            assert "token | 3" in get(f"/api/renders/{rid}?version=2")["markdown"]
+            for bad in ("7", "0", "abc"):
+                assert status(f"/api/renders/{rid}?version={bad}") == 404, bad
+            ok("update_render edits, deletes, handles concurrent updates and keeps every version")
+
+            async with async_playwright() as pw:
+                browser = await pw.chromium.launch()
+                page = await browser.new_page(viewport={"width": 1440, "height": 900})
+                problems = []
+                page.on("pageerror", lambda e: problems.append(str(e)))
+                await page.goto(made["url"])
+                title = page.locator(".doc-title")
+                await expect(title).to_have_text("Renamed")
+                assert (await edit(title="Edited live"))["viewers"] == 1
+                await expect(title).to_have_text("Edited live")
+                await page.get_by_role("button", name="Version history").click()
+                await page.get_by_role("menuitem", name="Version 1", exact=True).click()
+                await expect(title).to_have_text("Long doc")
+                await expect(page.get_by_text("Viewing version 1 of 7")).to_be_visible()
+                async with page.expect_download() as started:
+                    await page.get_by_role("button", name="Download PDF").click()
+                assert (await started.value).suggested_filename == "001-long-doc-v1.pdf"
+                if SHOTS:
+                    await page.screenshot(path=f"{SHOTS}/versions.png")
+                await page.get_by_role("button", name="Back to latest version").click()
+                await expect(title).to_have_text("Edited live")
+                assert not problems, problems
+                await browser.close()
+            ok("dashboard refreshes after an edit; old versions can be viewed and downloaded")
+    finally:
+        stop_server(server)
+
+
+def db_markdown(render_id: str) -> str:
+    return get(f"/api/renders/{render_id}")["markdown"]
 
 
 async def descriptions(db: str):
@@ -366,6 +513,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(empty_state(f"{tmp}/empty.db"))
         asyncio.run(main(f"{tmp}/test.db"))
+        asyncio.run(editing_tools(f"{tmp}/editing.db"))
         asyncio.run(descriptions(f"{tmp}/descriptions.db"))
         asyncio.run(validator_recovery(f"{tmp}/recovery.db"))
     print("ALL PASSED")

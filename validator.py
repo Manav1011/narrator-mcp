@@ -1,9 +1,10 @@
-"""Runs the viewer's own render module in headless Chromium to check content."""
+"""Runs the viewer's own render module in headless Chromium: to check content and to make PDFs."""
 import asyncio
 
 from playwright.async_api import Browser, async_playwright
 
 TIMEOUT_SECONDS = 10
+PDF_TIMEOUT_SECONDS = 30
 
 
 class ValidationUnavailable(Exception):
@@ -25,39 +26,57 @@ class Validator:
                 self._browser = await self._playwright.chromium.launch()
             return self._browser
 
-    async def _run(self, context, markdown: str) -> list[dict]:
+    async def _check(self, page, markdown: str) -> list[dict]:
+        # module scripts run before "load", so window.validate exists once goto returns.
+        # (wait_for_function polls with eval, which the page's CSP forbids.)
+        await page.goto(self.base_url + "/validate", wait_until="load")
+        return await page.evaluate("md => window.validate(md)", markdown)
+
+    async def _print(self, page, target: tuple[str, int]) -> bytes:
+        render_id, version = target
+        await page.goto(f"{self.base_url}/print?id={render_id}&version={version}")
+        await page.wait_for_selector("body[data-ready]")
+        return await page.pdf(print_background=True, prefer_css_page_size=True)
+
+    async def _in_page(self, job, argument, timeout: float, **context_options):
+        """Runs one job in a fresh, local-only page."""
+
         async def guard(route):
             if route.request.url.startswith(self.base_url + "/"):
                 await route.continue_()
             else:
                 await route.abort()
 
-        await context.route("**/*", guard)
-        page = await context.new_page()
-        # module scripts run before "load", so window.validate exists once goto returns.
-        # (wait_for_function polls with eval, which the page's CSP forbids.)
-        await page.goto(self.base_url + "/validate", wait_until="load")
-        return await page.evaluate("md => window.validate(md)", markdown)
+        async def run(context):
+            await context.route("**/*", guard)
+            return await job(await context.new_page(), argument)
 
-    async def validate(self, markdown: str) -> list[dict]:
         async with self._slots:
             context = None
             try:
                 browser = await self._get_browser()
-                context = await browser.new_context(service_workers="block")
-                return await asyncio.wait_for(self._run(context, markdown), TIMEOUT_SECONDS)
+                context = await browser.new_context(service_workers="block", **context_options)
+                return await asyncio.wait_for(run(context), timeout)
             except asyncio.TimeoutError:
                 # a stuck page can hang the whole browser, so start over next time
                 await self._discard()
                 context = None
-                raise ValidationUnavailable(f"Validation took longer than {TIMEOUT_SECONDS} seconds.")
+                raise ValidationUnavailable(f"The browser took longer than {timeout} seconds.")
             except Exception as e:
                 await self._discard()
                 context = None
-                raise ValidationUnavailable(f"The validator browser failed: {str(e)[:500]}")
+                raise ValidationUnavailable(f"The headless browser failed: {str(e)[:500]}")
             finally:
                 if context:
                     await context.close()
+
+    async def validate(self, markdown: str) -> list[dict]:
+        return await self._in_page(self._check, markdown, TIMEOUT_SECONDS)
+
+    async def pdf(self, render_id: str, version: int) -> bytes:
+        # viewport = A4 width at 96 dpi, so charts are laid out for the paper
+        return await self._in_page(self._print, (render_id, version), PDF_TIMEOUT_SECONDS,
+                                   viewport={"width": 794, "height": 1123})
 
     async def _discard(self):
         browser, self._browser = self._browser, None

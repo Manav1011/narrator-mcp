@@ -1,0 +1,14 @@
+/* zero-specificity reset standing in for the dashboard's base styles */
+:where(*){box-sizing:border-box;margin:0;padding:0}
+@page{size:A4;margin:12mm 0;background:#151515}
+@page :first{margin-top:0}
+html{background:#151515;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+/* paper cannot scroll: fit everything to the page width and avoid splitting blocks */
+article.doc{max-width:none;border:0;border-radius:0}
+.doc .viz{overflow:visible;min-height:0}
+.doc .viz svg{min-width:0!important;max-width:100%!important;max-height:240mm;height:auto}
+.doc .card pre{white-space:pre-wrap;overflow-wrap:anywhere;overflow:visible}
+.doc .table-wrap{overflow:visible}
+.doc td,.doc th{overflow-wrap:anywhere}
+.doc :is(.card,.callout,tr,.band){break-inside:avoid}
+.doc :is(h1,h2,h3,h4){break-after:avoid}

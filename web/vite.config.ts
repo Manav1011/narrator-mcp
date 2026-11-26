@@ -10,6 +10,6 @@ export default defineConfig({
   resolve: { alias: { '@': path('./src') } },
   build: {
     chunkSizeWarningLimit: 4000,
-    rolldownOptions: { input: { index: path('./index.html'), validate: path('./validate.html') } },
+    rolldownOptions: { input: { index: path('./index.html'), validate: path('./validate.html'), print: path('./print.html') } },
   },
 })
