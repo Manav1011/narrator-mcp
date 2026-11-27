@@ -13,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 import editing
+import narration as narration_module
 from db import DB
 from validator import ValidationUnavailable, Validator
 
@@ -25,43 +26,43 @@ ALLOWED_ORIGINS = [f"http://{h}" for h in ALLOWED_HOSTS]
 MAX_MARKDOWN_BYTES = 200 * 1024
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-    "font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "font-src 'self' data:; media-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
 db = DB(Path(os.environ.get("AGENT_RENDERER_DB", Path.home() / ".agent-renderer" / "history.db")))
 validator = Validator(BASE_URL)
+narrator = narration_module.Narrator(db, lambda event: publish(event), BASE_URL, db.path.parent / "audio")
 viewers: set[asyncio.Queue] = set()
 # ponytail: one lock for all updates (one process); use per-render locks if updates ever queue up
 update_lock = asyncio.Lock()
 # Keep each under 2048 characters: Claude Code is understood to truncate longer text.
 # Instructions say WHEN and WHAT FORMAT; the render description is the syntax reference.
-INSTRUCTIONS = """Agent Renderer shows your answer as a styled document in the user's browser, because long
-or structured text is hard to read in a terminal.
+INSTRUCTIONS = """Agent Renderer shows your work in the user's browser, in two forms:
+- DOCUMENT (render): something to READ: plans, reports, reviews, comparisons, docs, architecture.
+- NARRATION (start_narration, then add_steps): a voiced walk-through of REAL CODE that
+  plays like a video. Use it when the user asks you to narrate, walk through or explain code: a feature,
+  a commit, a branch, or changes (including yours).
+A narration never closes: to add to or expand one, even much later, use add_steps on it.
+Use one or the other for the same content, not both. If the user asks to render or narrate, do it.
+Otherwise render explanations, plans, reports and the like longer than about 10 lines or with structure.
+Keep short answers, confirmations, progress notes and questions the user must answer in the terminal.
 
-WHEN TO RENDER: explanations, plans, comparisons, reviews, reports, architecture or flows: anything
-longer than about 10 lines or with structure. Keep in the terminal: short answers, confirmations,
-progress notes, and questions the user must answer. If the user asks to render something, do it.
+ONE SESSION PER CONVERSATION: call start_session only once and reuse its session_id for every render
+and narration. A new task or topic is NOT a new session; start another only if the user explicitly asks.
 
-FLOW: call start_session once per task and reuse its session_id. Then call render. On success, reply
-in the terminal with one or two lines (the takeaway, any question, the link); do not repeat the
-document. If the renderer is unavailable, answer in the terminal.
+AFTER RENDERING OR NARRATING, reply in the terminal in 1-2 lines with the link; do not repeat the
+content. If the tools are unavailable, answer in the terminal.
 
-CHANGING A DOCUMENT: to fix or extend one that already exists (the user may give its r_ id), use
-get_render to read only the part you need, then update_render. Do not resend it with render.
+CHANGING A DOCUMENT (the user may give its r_ id): get_render to read only the part you need, then
+update_render. Do not resend it with render.
 
-WRITE FOR SCANNING: answer first, short sections, short paragraphs, only what helps the reader.
+DOCUMENTS: answer first, short sections and paragraphs, only what helps. Use the simplest form that
+fits: list for points or steps; table to compare; Mermaid for flows and relations; chart only for real
+numbers where trend or size matters (never invent them; label sample data); callout for a key risk, at
+most 2-3; fenced code with only the relevant lines. Most need NO diagram. Never show the same
+information twice.
 
-PICK THE SIMPLEST FORM THAT FITS. Most renders need NO diagram or chart; never add one for decoration.
-- A few points or ordered steps: list
-- Items compared on several attributes: table
-- Branching flow, who-calls-whom, states, data relations: Mermaid diagram
-- Numbers where trend or size matters: chart (a few exact values: table). Only real data from your
-  work: never invent numbers; label examples as sample data.
-- One risk or key fact to notice: callout, at most 2-3 per document
-- Code, commands, config: fenced code, only the relevant lines
-One good visual beats several. Do not show the same information twice.
-
-Never send secrets, tokens or personal data: renders are saved and any local process can read them."""
+Never send secrets, tokens or personal data: everything is saved and local processes can read it."""
 
 mcp = FastMCP("agent-renderer", instructions=INSTRUCTIONS)
 
@@ -73,18 +74,20 @@ def publish(event: dict) -> None:
 
 @mcp.tool
 def start_session(
-    name: Annotated[str, Field(min_length=1, max_length=120, description="Short sidebar label, e.g. project and task")],
+    name: Annotated[str, Field(min_length=1, max_length=120, description="Short sidebar label for the whole conversation, e.g. the project name")],
     agent: Annotated[str | None, Field(max_length=60, description="Your agent name, e.g. Claude")] = None,
 ) -> dict:
-    """Start a renderer session. Call once per task, before the first render, and reuse the returned
-    session_id for every render in that task. Returns session_id and the dashboard url."""
+    """Start a renderer session. Call ONLY ONCE per conversation, before the first render or narration.
+    If you already have a session_id from earlier in this conversation, do not call this: reuse it, even
+    for a new task or topic. Start another only if the user explicitly asks for a new session.
+    Returns session_id and the dashboard url."""
     sid = db.create_session(name, agent)
     publish({"type": "session", "session_id": sid})
     return {"session_id": sid, "url": f"{BASE_URL}/s/{sid}"}
 
 
 RENDER_DESCRIPTION = """Show a markdown document to the user in the Agent Renderer web page. Each call is a new complete
-document; to change an existing one use update_render. The title is the page heading: do not repeat it with `#`.
+document; to change an existing one use update_render. To walk through real code by voice, use start_narration instead. The title is the page heading: do not repeat it with `#`.
 
 MARKDOWN: ## starts a section (### subsection), bold, italic, ~~strike~~, `inline code`, links,
 lists, task lists (- [x] / - [ ]), tables, quotes, --- rule, fenced code with a language tag
@@ -125,7 +128,7 @@ def failure(message: str) -> dict:
 
 @mcp.tool(description=RENDER_DESCRIPTION)
 async def render(
-    session_id: Annotated[str, Field(description="From start_session")],
+    session_id: Annotated[str, Field(description="This conversation's session_id from start_session; reuse it")],
     title: Annotated[str, Field(min_length=1, max_length=200, description="Short, specific page heading")],
     markdown: Annotated[str, Field(min_length=1, description="The complete document body")],
     subtitle: Annotated[str | None, Field(max_length=400, description="Optional one-sentence summary")] = None,
@@ -242,6 +245,87 @@ async def update_render(
     }
 
 
+START_NARRATION_DESCRIPTION = """Start a voiced walk-through of real code, played in the browser. It joins this conversation's one
+session (reuse your session_id). You send only paths, line ranges and spoken explanations; the server
+reads the code. Never send code.
+
+BEFORE CALLING: read the code (and for changes, the diff) with line numbers, so every range is real.
+Plan the story in the order the program runs, not file order.
+
+root: absolute project folder, inside a folder the server allows.
+base = git version to compare FROM, ref = version to SHOW. With base, the page shows before and after.
+- feature or existing code: neither (files on disk now)
+- one commit: base=<sha>^, ref=<sha>
+- several commits as one story: base=<first>^, ref=<last>. If asked for each commit, one narration each.
+- uncommitted changes: base=HEAD, no ref (includes ALL uncommitted edits, also ones that are not yours;
+  say so if that matters)
+- changes you made and committed: base=<commit before your work>, ref=<your last commit>
+- branch: base=<merge-base with main>, ref=<branch>
+
+THEN: BEFORE the first add_steps, write the url to the user so they can watch while you work. Then
+send points in calls of at most 5, as you write them. A narration stays open: no finishing step. One narration per explanation, however long."""
+
+ADD_STEPS_DESCRIPTION = """Add points to the END of a narration, in playing order. AT MOST 5 PER CALL (more saves nothing); a
+narration can have any number. Each call shows on the page at once: write a few, send them.
+NEVER CLOSES: add more at any time. If later asked to add or explain more, use the SAME narration
+(its n_ id; the user can copy it from the page), not a new one. First get_narration to see it. New points go last, so open them with a text point saying what you now cover.
+
+Fields: say (required, max 600 characters). For code all of: file (ABSOLUTE path), lines ("52" or
+"40-78", any length), starts and ends (text copied exactly from the FIRST and the LAST line of the
+range; both are checked). Optional: side "old" for removed code, with old line numbers (needs base);
+chapter (max 80, only on the point that begins it). Without file it is a text card.
+
+GOOD NARRATIONS
+- First a text point: what this is and covers. Last: the takeaway. One idea per point.
+- THE RANGE IS WHAT GETS HIGHLIGHTED: ALL the code say talks about. For a function, route or class:
+  first decorator to last body line, never only the signature; same for an if, loop or query. A route from decorator on line 64 to final return on 71 is "64-71", NOT "64-65" or
+  "64-70". Read to the end of the block before choosing ends.
+- say is read aloud by text-to-speech: 1-3 short plain sentences on what and WHY, easy to speak. Never
+  copy identifiers: no EXTERNAL_API_KEY, get_caller, camelCase, file paths, routes like /api/me or
+  symbols. Say what they are in words: "the external A P I key setting", "the caller lookup".
+- For changes: before, now, why; point out risks. Say what you skip. Claim only what you checked.
+
+ERRORS: points are checked in order; the first bad one stops the call. Earlier ones ARE saved. Fix it
+and resend EVERY point in not_saved, in order, to the SAME narration. Never drop one, resend saved
+ones or start a new narration. If unsure what is saved, use get_narration. No editing yet.
+Blocked: .git, secrets, keys, binaries, files over 1 MB, outside root."""
+
+GET_NARRATION_DESCRIPTION = """Read a narration: title, url and every point (say, file, lines, starts, side, chapter, voice status),
+without file contents. Use it before adding to an existing narration, and after an error or an
+interruption, to see what is already saved. Voice "pending" is normal; "failed" means the voice server
+had a problem (the text still plays): tell the user, do not remake the narration."""
+
+
+@mcp.tool(description=START_NARRATION_DESCRIPTION)
+async def start_narration(
+    session_id: Annotated[str, Field(description="This conversation's session_id from start_session; reuse it")],
+    title: Annotated[str, Field(min_length=1, max_length=200, description="Short title of the walk-through")],
+    root: Annotated[str, Field(description="Absolute folder of the code, e.g. /home/me/project")],
+    base: Annotated[str | None, Field(max_length=300, description="Older git revision to compare from")] = None,
+    ref: Annotated[str | None, Field(max_length=300, description="Git revision to show; omit for files on disk")] = None,
+) -> dict:
+    result = await narrator.start(session_id, title, root, base, ref)
+    return {**result, "viewers": len(viewers)} if result["ok"] else result
+
+
+@mcp.tool(description=ADD_STEPS_DESCRIPTION)
+async def add_steps(
+    narration_id: Annotated[str, Field(description="n_ id from start_narration")],
+    steps: Annotated[list[dict], Field(
+        description="1 to 5 points, in playing order",
+        # no maxItems here: the server must be the one to refuse, so its reply can say what to do
+        json_schema_extra={"items": narration_module.Step.model_json_schema()},
+    )],
+) -> dict:
+    return await narrator.add_steps(narration_id, steps)
+
+
+@mcp.tool(description=GET_NARRATION_DESCRIPTION)
+async def get_narration(narration_id: Annotated[str, Field(description="n_ id from start_narration")]) -> dict:
+    result = narrator.get(narration_id)
+    return result if result else {"ok": False, "error": f"Unknown narration_id {narration_id!r}."}
+
+
 def asked_version(request: Request) -> int | None:
     """?version=N, or None for the latest. Anything that is not a version number matches nothing."""
     raw = request.query_params.get("version")
@@ -333,6 +417,41 @@ def attachment(row: dict, ext: str) -> dict:
     if row["version"] != row["latest_version"]:
         slug += f"-v{row['version']}"
     return {"Content-Disposition": f'attachment; filename="{row["number"]:03d}-{slug}.{ext}"'}
+
+
+@mcp.custom_route("/api/narrations", methods=["GET"])
+async def api_narrations(request: Request):
+    return JSONResponse(narrator.summaries())
+
+
+@mcp.custom_route("/api/narrations/{nid}", methods=["GET"])
+async def api_narration(request: Request):
+    since = request.query_params.get("since", "")
+    row = narrator.detail(request.path_params["nid"], int(since) if since.isdecimal() and len(since) < 12 else -1)
+    return JSONResponse(row) if row else JSONResponse({"error": "Unknown narration"}, 404)
+
+
+@mcp.custom_route("/api/narrations/{nid}/files/{fid:int}", methods=["GET"])
+async def api_narration_file(request: Request):
+    row = narrator.file_detail(request.path_params["nid"], request.path_params["fid"])
+    return JSONResponse(row) if row else JSONResponse({"error": "Unknown file"}, 404)
+
+
+@mcp.custom_route("/api/narrations/{nid}/focus", methods=["POST"])
+async def api_narration_focus(request: Request):
+    """The player says which point is on screen, so its voice is made first."""
+    position = request.query_params.get("position", "")
+    if position.isdecimal() and len(position) < 12:
+        narrator.focus(request.path_params["nid"], int(position))
+    return Response(status_code=204)
+
+
+@mcp.custom_route("/api/narrations/{nid}/steps/{step}/audio", methods=["GET"])
+async def api_narration_audio(request: Request):
+    path = narrator.audio_path(request.path_params["nid"], request.path_params["step"])
+    if path is None:
+        return JSONResponse({"error": "Audio not ready"}, 404)
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-cache"})
 
 
 @mcp.custom_route("/events", methods=["GET"])

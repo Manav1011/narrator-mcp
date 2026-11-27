@@ -1,11 +1,12 @@
+import { Play } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { byDay, pad, time } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import type { Summary } from '@/lib/data'
+import type { Item } from '@/lib/data'
 import { CopyId } from './CopyId'
 
-type Props = { renders: Summary[]; currentId?: string; unread: Set<string>; onOpen: (r: Summary) => void }
+type Props = { renders: Item[]; currentId?: string; unread: Set<string>; onOpen: (r: Item) => void }
 
 export function HistoryList({ renders, currentId, unread, onOpen }: Props) {
   if (!renders.length) return <p className="p-4 text-sm text-muted-foreground">No renders yet.</p>
@@ -33,13 +34,19 @@ export function HistoryList({ renders, currentId, unread, onOpen }: Props) {
                   <span className="flex items-center gap-2">
                     {unread.has(r.id) && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Unread" />}
                     <span className="font-mono text-xs text-muted-foreground">#{pad(r.number)}</span>
+                    {r.kind === 'narration' && <Play className="size-3 shrink-0 text-muted-foreground" aria-label="Narration" />}
                     <span className="min-w-0 flex-1 truncate text-sm text-foreground">{r.title}</span>
                     {r.id === latestId && <Badge variant="outline">Latest</Badge>}
                   </span>
                 </button>
                 <div className="flex items-center gap-1 px-1 pb-1.5">
                   <span className="px-1 text-xs text-muted-foreground">{time(r.created_at)}</span>
-                  <CopyId id={r.id} label="Render ID" />
+                  <CopyId id={r.id} label={r.kind === 'narration' ? 'Narration ID' : 'Render ID'} />
+                  {r.kind === 'narration' && (
+                    <span className="ml-auto pr-1 text-xs whitespace-nowrap text-muted-foreground">
+                      {r.step_count} {r.step_count === 1 ? 'point' : 'points'}
+                    </span>
+                  )}
                   {r.version > 1 && <span className="ml-auto pr-1 font-mono text-xs text-muted-foreground">v{r.version}</span>}
                 </div>
               </li>

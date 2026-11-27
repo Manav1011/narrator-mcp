@@ -6,6 +6,7 @@ import { SidebarTrigger } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { getJson, renderUrl, type FullRender, type Session, type Summary } from '@/lib/data'
 import { copy, downloadFile, pad } from '@/lib/format'
+import { isNarration, pathFor } from '@/lib/useDashboard'
 import type { Mode } from '@/render/theme'
 import { toast } from 'sonner'
 import { CopyId } from './CopyId'
@@ -35,6 +36,7 @@ export function TopBar({ session, current, position, total, oldVersion, onVersio
     await downloadFile(current!.id, oldVersion, kind, mode).catch(() => toast.error(`Could not download the ${kind === 'pdf' ? 'PDF' : 'markdown'}. Check that the server is running.`))
     setExporting(false)
   }
+  const narration = isNarration(current?.id)
   const copyMarkdown = async () => {
     const full = await getJson<FullRender>(renderUrl(current!.id, oldVersion))
     copy(full.markdown, 'Markdown')
@@ -69,25 +71,27 @@ export function TopBar({ session, current, position, total, oldVersion, onVersio
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label="Download menu" disabled={exporting}>
-                {exporting ? <Loader2 className="animate-spin" /> : <Download />}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => void exportFile('pdf')}>Download PDF</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void exportFile('markdown')}>Download markdown</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {!narration && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon-sm" aria-label="Download menu" disabled={exporting}>
+                  {exporting ? <Loader2 className="animate-spin" /> : <Download />}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => void exportFile('pdf')}>Download PDF</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void exportFile('markdown')}>Download markdown</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon-sm" aria-label="Copy menu"><Copy /></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => void copyMarkdown().catch(() => toast.error('Could not copy markdown'))}>Copy markdown</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => copy(current.id, 'Render ID')}>Copy render ID</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => copy(`${location.origin}/s/${current.session_id}/r/${current.id}`, 'Link')}>Copy link</DropdownMenuItem>
+              {!narration && <DropdownMenuItem onSelect={() => void copyMarkdown().catch(() => toast.error('Could not copy markdown'))}>Copy markdown</DropdownMenuItem>}
+              <DropdownMenuItem onSelect={() => copy(current.id, narration ? 'Narration ID' : 'Render ID')}>Copy {narration ? 'narration' : 'render'} ID</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => copy(`${location.origin}${pathFor({ sessionId: current.session_id, itemId: current.id })}`, 'Link')}>Copy link</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>

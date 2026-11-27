@@ -1,3 +1,4 @@
+import { Play } from 'lucide-react'
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { pad } from '@/lib/format'
 import type { Dashboard } from '@/lib/useDashboard'
@@ -5,7 +6,7 @@ import type { Dashboard } from '@/lib/useDashboard'
 type Props = { dash: Dashboard; open: boolean; onOpenChange: (open: boolean) => void }
 
 export function SearchPalette({ dash, open, onOpenChange }: Props) {
-  const { data, openSession, openRender } = dash
+  const { data, openSession, openItem } = dash
   const names = new Map(data?.sessions.map((s) => [s.id, s.name]))
   const pick = (action: () => void) => () => (action(), onOpenChange(false))
   return (
@@ -22,9 +23,10 @@ export function SearchPalette({ dash, open, onOpenChange }: Props) {
           ))}
         </CommandGroup>
         <CommandGroup heading="Renders">
-          {data?.renders.map((r) => (
-            <CommandItem key={r.id} value={r.id} keywords={[r.title]} onSelect={pick(() => openRender(r))}>
+          {data?.items.map((r) => (
+            <CommandItem key={r.id} value={r.id} keywords={[r.title]} onSelect={pick(() => openItem(r))}>
               <span className="font-mono text-xs text-muted-foreground">#{pad(r.number)}</span>
+              {r.kind === 'narration' && <Play className="size-3" aria-label="Narration" />}
               <span className="truncate">{r.title}</span>
               <span className="ml-auto max-w-40 truncate text-xs text-muted-foreground">{names.get(r.session_id)}</span>
             </CommandItem>

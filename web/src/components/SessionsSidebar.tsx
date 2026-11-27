@@ -1,4 +1,4 @@
-import { ChevronRight, Search } from 'lucide-react'
+import { ChevronRight, Play, Search } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
@@ -14,13 +14,13 @@ import { cn } from '@/lib/utils'
 import type { Dashboard } from '@/lib/useDashboard'
 
 export function SessionsSidebar({ dash, onSearch }: { dash: Dashboard; onSearch: () => void }) {
-  const { data, connected, route, unread, openSession, openRender } = dash
+  const { data, connected, route, unread, openSession, openItem } = dash
   // sessions are collapsed until the reader expands them; the choice is remembered
   const [expanded, setExpanded] = useStored<string[]>('expanded', [])
   const toggle = (id: string) =>
     setExpanded(expanded.includes(id) ? expanded.filter((x) => x !== id) : [...expanded, id])
   const { setOpenMobile } = useSidebar()
-  const unreadIn = (id: string) => data!.renders.filter((r) => r.session_id === id && unread.has(r.id)).length
+  const unreadIn = (id: string) => data!.items.filter((r) => r.session_id === id && unread.has(r.id)).length
 
   return (
     <Sidebar>
@@ -73,7 +73,11 @@ export function SessionsSidebar({ dash, onSearch }: { dash: Dashboard; onSearch:
                               {count > 0 && <Badge aria-label={`${count} unread`}>{count}</Badge>}
                             </span>
                             <span className="flex justify-between gap-2 text-xs font-normal text-muted-foreground">
-                              <span className="truncate">{s.agent ?? 'Agent'} · {s.render_count} {s.render_count === 1 ? 'render' : 'renders'}</span>
+                              <span className="truncate">
+                                {s.agent ?? 'Agent'} · {s.narration_count > 0
+                                  ? `${s.render_count + s.narration_count} items` // both kinds; the longer wording gets cut off
+                                  : `${s.render_count} ${s.render_count === 1 ? 'render' : 'renders'}`}
+                              </span>
                               <span className="shrink-0">{time(s.last_activity)}</span>
                             </span>
                           </SidebarMenuButton>
@@ -83,18 +87,19 @@ export function SessionsSidebar({ dash, onSearch }: { dash: Dashboard; onSearch:
                     </div>
                     {open && (
                       <SidebarMenuSub aria-label={`Renders in ${s.name}`} className="mr-0 ml-3 pr-0">
-                        {s.render_count === 0 && <li className="px-2 py-1 text-xs text-muted-foreground">No renders yet.</li>}
-                        {data.renders.filter((r) => r.session_id === s.id).map((r) => (
+                        {s.render_count === 0 && s.narration_count === 0 && <li className="px-2 py-1 text-xs text-muted-foreground">No renders yet.</li>}
+                        {data.items.filter((r) => r.session_id === s.id).map((r) => (
                           <SidebarMenuSubItem key={r.id}>
-                            <SidebarMenuSubButton asChild isActive={route.renderId === r.id}>
+                            <SidebarMenuSubButton asChild isActive={route.itemId === r.id}>
                               <button
                                 type="button"
                                 title={r.title}
-                                aria-current={route.renderId === r.id ? 'page' : undefined}
-                                onClick={() => (openRender(r), setOpenMobile(false))}
+                                aria-current={route.itemId === r.id ? 'page' : undefined}
+                                onClick={() => (openItem(r), setOpenMobile(false))}
                                 className="w-full text-left data-[active=true]:text-foreground"
                               >
                                 <span className="shrink-0 font-mono text-xs text-muted-foreground">#{pad(r.number)}</span>
+                                {r.kind === 'narration' && <Play className="size-3 shrink-0 text-muted-foreground" aria-label="Narration" />}
                                 <span className="min-w-0 flex-1 truncate">{r.title}</span>
                                 {unread.has(r.id) && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Unread" />}
                               </button>

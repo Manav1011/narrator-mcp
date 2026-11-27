@@ -1,0 +1,854 @@
+"""End-to-end checks for the Narrator. Run: .venv/bin/python tests/test_narration.py
+
+Uses its own port, a temporary database, temporary git repositories and a fake voice server.
+Set SHOTS=<dir> to save screenshots of the player (dark and light).
+"""
+import asyncio
+import io
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from fastmcp import Client
+
+ROOT = Path(__file__).resolve().parent.parent
+PORT = 8798
+BASE = f"http://127.0.0.1:{PORT}"
+SHOTS = os.environ.get("SHOTS")
+
+
+def ok(message: str):
+    print("PASS", message, flush=True)
+
+
+def wav_bytes(seconds: float = 2.0, rate: int = 24000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\0\0" * int(seconds * rate))
+    return buf.getvalue()
+
+
+class FakeVoice:
+    """Stands in for pocket-tts: records the spoken text and returns a valid WAV."""
+
+    def __init__(self):
+        self.texts: list[str] = []
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(length).decode("utf-8", "replace")
+                marker = 'name="text"\r\n\r\n'
+                if marker in body:
+                    fake.texts.append(body.split(marker, 1)[1].split("\r\n--", 1)[0])
+                data = wav_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/tts"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def start_server(db: str, roots: str, tts_url: str) -> subprocess.Popen:
+    env = {**os.environ, "AGENT_RENDERER_PORT": str(PORT), "AGENT_RENDERER_DB": db,
+           "AGENT_RENDERER_ROOTS": roots, "TTS_URL": tts_url}
+    proc = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT, env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(150):
+        if proc.poll() is not None:
+            raise RuntimeError("server exited during startup")
+        try:
+            urllib.request.urlopen(BASE + "/api/sessions", timeout=1)
+            return proc
+        except OSError:
+            time.sleep(0.2)
+    proc.kill()
+    raise RuntimeError("server did not start")
+
+
+def stop_server(proc: subprocess.Popen):
+    proc.terminate()
+    proc.wait(15)
+
+
+def get(path: str):
+    with urllib.request.urlopen(BASE + path, timeout=5) as res:
+        return json.load(res)
+
+
+def get_status(path: str) -> int:
+    try:
+        with urllib.request.urlopen(BASE + path, timeout=5) as res:
+            return res.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def git(repo: Path, *args: str) -> str:
+    res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True)
+    return res.stdout.strip()
+
+
+async def call(client, tool, **args):
+    return (await client.call_tool(tool, args)).data
+
+
+async def wait_until(predicate, timeout=60):
+    started = time.monotonic()
+    while time.monotonic() - started < timeout:
+        value = predicate()
+        if value:
+            return value
+        await asyncio.sleep(0.2)
+    raise AssertionError("timed out waiting")
+
+
+def make_fixture(work: Path) -> dict:
+    """A git repo with four commits and some uncommitted changes, plus a folder outside the allowed roots."""
+    allowed = work / "allowed"
+    repo = allowed / "repo"
+    (repo / "app").mkdir(parents=True)
+    (work / "outside").mkdir()
+    (work / "outside" / "secret.py").write_text("SECRET = 1\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for key, value in (("user.email", "t@example.com"), ("user.name", "Test"), ("commit.gpgsign", "false")):
+        git(repo, "config", key, value)
+    (repo / "app" / "main.py").write_text("def main():\n    print('hello')\n    return 0\n")
+    (repo / "app" / "util.py").write_text("def helper():\n    return 'help'\n")
+    (repo / ".env").write_text("TOKEN=abc\n")
+    (repo / "app" / "data.bin").write_bytes(b"abc\0def\n")
+    (repo / "app" / "link.py").symlink_to(work / "outside" / "secret.py")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "first")
+    c1 = git(repo, "rev-parse", "HEAD")
+    (repo / "app" / "main.py").write_text("def main():\n    print('hello')\n    return 0\n\ndef extra():\n    return 1\n")
+    git(repo, "commit", "-qam", "second")
+    c2 = git(repo, "rev-parse", "HEAD")
+    git(repo, "rm", "-q", "app/util.py")
+    git(repo, "commit", "-qm", "third")
+    c3 = git(repo, "rev-parse", "HEAD")
+    (repo / "app" / "new.py").write_text("def fresh():\n    return 2\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "fourth")
+    c4 = git(repo, "rev-parse", "HEAD")
+    plain = allowed / "plain"
+    plain.mkdir()
+    (plain / "p.py").write_text("print('p')\n")
+    return {"work": work, "allowed": allowed, "repo": repo, "plain": plain, "c1": c1, "c2": c2, "c3": c3, "c4": c4}
+
+
+async def validation(client, sid, fx):
+    repo, root = fx["repo"], str(fx["repo"])
+    nid = (await call(client, "start_narration", session_id=sid, title="Checks", root=root))["narration_id"]
+    main = str(repo / "app" / "main.py")
+
+    def bad(steps, needle):
+        return call(client, "add_steps", narration_id=nid, steps=steps)
+
+    cases = [
+        ([{"say": "x", "file": "app/main.py", "lines": "1", "starts": "def", "ends": "def"}], "must be an absolute path"),
+        ([{"say": "x", "file": str(fx["work"] / "outside" / "secret.py"), "lines": "1", "starts": "SECRET", "ends": "SECRET"}], "outside the narration root"),
+        ([{"say": "x", "file": str(repo / "app" / "link.py"), "lines": "1", "starts": "SECRET", "ends": "SECRET"}], "outside the narration root"),
+        ([{"say": "x", "file": str(repo / ".env"), "lines": "1", "starts": "TOKEN", "ends": "TOKEN"}], "looks like a secret"),
+        ([{"say": "x", "file": str(repo / "app" / "data.bin"), "lines": "1", "starts": "abc", "ends": "abc"}], "binary"),
+        ([{"say": "x", "file": main, "lines": "3-2", "starts": "return", "ends": "return"}], "start is after the end"),
+        ([{"say": "x", "file": main, "lines": "1-99", "starts": "def", "ends": "def"}], "past the end"),
+        ([{"say": "x", "file": main, "lines": "2", "starts": "def main", "ends": "def main"}], "is not on line 2"),
+        ([{"say": "x", "file": main, "lines": "1", "starts": "   ", "ends": "   "}], "must not be blank"),
+        ([{"say": "x", "file": main, "lines": "1", "starts": "def", "ends": "def", "side": "old"}], "needs a base"),
+        ([{"say": "x", "file": str(repo / "app" / "missing.py"), "lines": "1", "starts": "x", "ends": "x"}], "file not found"),
+        ([{"say": "x", "file": main}], "needs lines, starts and ends"),
+        ([{"say": "x", "file": main, "lines": "1", "starts": "def"}], "missing: ends"),
+        ([{"say": "x", "file": main, "lines": "1-2", "starts": "def main", "ends": "return 0"}], "is not on line 2"),
+        ([{"say": "x", "file": main, "lines": "1", "starts": "def", "ends": "  "}], "must not be blank"),
+        ([{"say": "text only", "ends": "x"}], "cannot have ends"),
+        ([{"say": "text only", "lines": "1"}], "cannot have lines"),
+        ([{"say": "   ", "chapter": "c"}], "must not be blank"),
+        ([{"say": "x" * 601}], "say"),
+        ([{"say": "x", "bogus": 1}], "bogus"),
+        ([{"say": "x", "file": main, "lines": "1-300", "starts": "def", "ends": "def"}], "past the end"),
+        ([{"say": "x", "file": main, "lines": "0", "starts": "def", "ends": "def"}], "start at 1"),
+        ([{"say": "x", "file": main, "lines": "one", "starts": "def", "ends": "def"}], "must look like"),
+    ]
+    for steps, needle in cases:
+        result = await bad(steps, needle)
+        assert result["ok"] is False and result["accepted"] == [], result
+        assert any(needle in e for e in result["errors"]), (needle, result)
+        assert result["failed"]["index"] == 0, result
+    ok(f"{len(cases)} validation errors each name the problem and the offending value")
+
+    # stop at the first bad step: the good ones before it are kept, the rest are ignored
+    result = await bad([{"say": "Good start."}, {"say": "x", "file": main, "lines": "9-99", "starts": "def", "ends": "def"},
+                        {"say": "Never saved."}], "")
+    assert result["ok"] is False and len(result["accepted"]) == 1 and result["failed"]["index"] == 1, result
+    state = await call(client, "get_narration", narration_id=nid)
+    assert [s["say"] for s in state["steps"]] == ["Good start."], state
+    ok("the first bad step stops the call: earlier steps kept, the rest ignored")
+
+    # starts is looked for in the selected lines and the hit lines are reported
+    result = await bad([{"say": "x", "file": main, "lines": "1-6", "starts": "return", "ends": "return"}], "")
+    assert "line(s) 3, 6" in result["errors"][0], result
+    ok("starts that is on another line names the lines where it is found")
+
+    unknown = await call(client, "add_steps", narration_id="n_missing", steps=[{"say": "x"}])
+    assert unknown["ok"] is False and "Unknown narration_id" in unknown["errors"][0], unknown
+    count = await call(client, "add_steps", narration_id=nid, steps=[])
+    assert count["ok"] is False and "at least 1" in count["errors"][0], count
+    bad_root = await call(client, "start_narration", session_id=sid, title="x", root=str(fx["work"] / "outside"))
+    assert bad_root["ok"] is False and "outside the allowed folders" in bad_root["error"], bad_root
+    bad_session = await call(client, "start_narration", session_id="s_nope", title="x", root=root)
+    assert bad_session["ok"] is False, bad_session
+    ok("unknown narration, step count, root outside the allowed folders and unknown session are refused")
+    return nid
+
+
+async def feature_and_snapshot(client, sid, fx):
+    repo = fx["repo"]
+    main = str(repo / "app" / "main.py")
+    started = await call(client, "start_narration", session_id=sid, title="Feature walk", root=str(repo))
+    assert started["ok"] and started["url"] == f"{BASE}/s/{sid}/n/{started['narration_id']}", started
+    nid = started["narration_id"]
+    result = await call(client, "add_steps", narration_id=nid, steps=[
+        {"say": "Intro: the app starts here.", "chapter": "Start"},
+        {"say": "Open db.py first.", "file": main, "lines": "1-2", "starts": "def main", "ends": "print('hello')", "chapter": "Main"},
+        {"say": "Then the return value.", "file": main, "lines": "3", "starts": "return 0", "ends": "return 0"},
+    ])
+    assert result["ok"] and len(result["accepted"]) == 3, result
+    ok("feature narration: text step, file step and chapters are accepted")
+
+    # the snapshot keeps the copy saved at first use, even after the file changes
+    (repo / "app" / "main.py").write_text("def changed():\n    pass\n")
+    result = await call(client, "add_steps", narration_id=nid, steps=[
+        {"say": "Still the old copy.", "file": main, "lines": "1", "starts": "def main", "ends": "def main"},
+    ])
+    assert result["ok"], result
+    result = await call(client, "add_steps", narration_id=nid, steps=[
+        {"say": "Line eight is not in the copy.", "file": main, "lines": "8", "starts": "pass", "ends": "pass"},
+    ])
+    assert result["ok"] is False and "checked against the copy saved at first use" in result["errors"][0], result
+    ok("a snapshot survives editing the file, and a failed check says it used the saved copy")
+    return nid
+
+
+async def finish_rules(client, nid, fx):
+    empty = (await call(client, "start_narration", session_id=fx["sid"], title="Empty", root=str(fx["repo"])))["narration_id"]
+    nothing = await call(client, "add_steps", narration_id=empty, steps=[])
+    assert nothing["ok"] is False and "at least 1" in nothing["errors"][0], nothing
+    assert "finish_narration" not in [t.name for t in await client.list_tools()]
+    first = await call(client, "add_steps", narration_id=empty, steps=[{"say": "Added later."}])
+    assert first["ok"] and first["step_count"] == 1 and first["url"].endswith(f"/n/{empty}"), first
+    again = await call(client, "add_steps", narration_id=empty, steps=[{"say": "And later again."}])
+    assert again["ok"] and again["step_count"] == 2, again
+    assert "status" not in await call(client, "get_narration", narration_id=empty)
+    assert "status" not in get(f"/api/narrations/{empty}")
+    con = sqlite3.connect(fx["db"])  # a narration closed by the earlier version is open too
+    con.execute("UPDATE narrations SET status='finished' WHERE id=?", (empty,))
+    con.commit()
+    con.close()
+    assert (await call(client, "add_steps", narration_id=empty, steps=[{"say": "Reopened."}]))["step_count"] == 3
+    ok("a narration never closes: points can be added to it at any time")
+
+
+async def versions(client, sid, fx):
+    repo = fx["repo"]
+    # commit: base = parent, ref = the commit
+    commit = await call(client, "start_narration", session_id=sid, title="Commit two", root=str(repo),
+                        base=fx["c2"] + "^", ref=fx["c2"])
+    nid = commit["narration_id"]
+    main = str(repo / "app" / "main.py")
+    result = await call(client, "add_steps", narration_id=nid, steps=[
+        {"say": "The new helper.", "file": main, "lines": "5-6", "starts": "def extra", "ends": "return 1", "chapter": "Commit"},
+        {"say": "The old return.", "file": main, "lines": "3", "starts": "return 0", "ends": "return 0", "side": "old"},
+    ])
+    assert result["ok"], result
+    ok("commit flow: base=<sha>^ and ref=<sha> show the file at both versions")
+
+    # removed file: shown only on the old side
+    removed = await call(client, "start_narration", session_id=sid, title="Removed", root=str(repo),
+                         base=fx["c2"], ref=fx["c3"])
+    util = str(repo / "app" / "util.py")
+    result = await call(client, "add_steps", narration_id=removed["narration_id"], steps=[
+        {"say": "The helper was removed.", "file": util, "lines": "1", "starts": "def helper", "ends": "def helper", "side": "old"},
+    ])
+    assert result["ok"], result
+    result = await call(client, "add_steps", narration_id=removed["narration_id"], steps=[
+        {"say": "Nothing new.", "file": util, "lines": "1", "starts": "def helper", "ends": "def helper"},
+    ])
+    assert result["ok"] is False and "file not found" in result["errors"][0], result
+    ok("removed file: old side works, new side says file not found")
+
+    # added file: shown only on the new side
+    added = await call(client, "start_narration", session_id=sid, title="Added", root=str(repo),
+                       base=fx["c3"], ref=fx["c4"])
+    new = str(repo / "app" / "new.py")
+    result = await call(client, "add_steps", narration_id=added["narration_id"], steps=[
+        {"say": "A new file.", "file": new, "lines": "1", "starts": "def fresh", "ends": "def fresh"},
+    ])
+    assert result["ok"], result
+    result = await call(client, "add_steps", narration_id=added["narration_id"], steps=[
+        {"say": "Before it existed.", "file": new, "lines": "1", "starts": "def fresh", "ends": "def fresh", "side": "old"},
+    ])
+    assert result["ok"] is False and "file not found" in result["errors"][0], result
+    ok("added file: new side works, old side says file not found")
+
+    # uncommitted changes: base=HEAD, new side is the working folder
+    (repo / "app" / "main.py").write_text("def main():\n    print('hi')\n    return 0\n")
+    changes = await call(client, "start_narration", session_id=sid, title="Changes", root=str(repo), base="HEAD")
+    cid = changes["narration_id"]
+    result = await call(client, "add_steps", narration_id=cid, steps=[
+        {"say": "Before the edit.", "file": main, "lines": "2", "starts": "print('hello')", "ends": "print('hello')", "side": "old"},
+        {"say": "After the edit.", "file": main, "lines": "2", "starts": "print('hi')", "ends": "print('hi')"},
+    ])
+    assert result["ok"], result
+    ok("uncommitted changes: base=HEAD compares the working folder with the last commit")
+    return cid
+
+
+async def bad_revisions(client, sid, fx):
+    bad = await call(client, "start_narration", session_id=sid, title="x", root=str(fx["repo"]), base="no-such-rev")
+    assert bad["ok"] is False and "unknown base revision" in bad["error"], bad
+    plain = await call(client, "start_narration", session_id=sid, title="x", root=str(fx["plain"]), base="HEAD")
+    assert plain["ok"] is False and "not inside a git repository" in plain["error"], plain
+    ok("bad revision and a folder that is not a git repository are refused")
+
+
+async def audio_and_links(client, nid, cid):
+    def ready():
+        steps = get(f"/api/narrations/{nid}")["steps"]
+        return steps if all(s["audio"] == "ready" for s in steps) else None
+
+    steps = await wait_until(ready)
+    assert len(steps) == 4 and all(s["duration"] and s["duration"] > 0 for s in steps), steps
+    first = steps[0]["id"]
+    with urllib.request.urlopen(BASE + f"/api/narrations/{nid}/steps/{first}/audio", timeout=5) as res:
+        assert res.headers["Content-Type"] == "audio/wav" and res.read(4) == b"RIFF"
+    assert get_status(f"/api/narrations/{nid}/steps/st_nope/audio") == 404
+    detail = get(f"/api/narrations/{nid}")
+    assert detail["compare"] is False and "rows" not in detail["files"][0], "contents are fetched separately"
+    main_file = get(f"/api/narrations/{nid}/files/{detail['files'][0]['id']}")
+    assert main_file["old_lines"] is None
+    assert get_status(f"/api/narrations/{nid}/files/999999") == 404
+    assert get_status(f"/api/narrations/{cid}/files/{detail['files'][0]['id']}") == 404  # another narration's file
+    assert detail["files"][0]["display"] == "app/main.py", detail["files"][0]
+    rows = main_file["rows"]
+    assert all(r["op"] == " " for r in rows) and rows[0]["new"] == 1
+    ok("audio: every step made a voice, the audio route serves WAV, a missing step is 404")
+
+    changes = get(f"/api/narrations/{cid}")
+    assert changes["compare"] is True
+    ops = {r["op"] for f in changes["files"] for r in get(f"/api/narrations/{cid}/files/{f['id']}")["rows"]}
+    assert {"+", "-", " "} <= ops, ops
+    ok("diff rows: added, removed and unchanged rows for a comparison narration")
+
+    summaries = get("/api/narrations")
+    assert {s["id"] for s in summaries} >= {nid, cid} and summaries[0]["created_at"] >= summaries[-1]["created_at"]
+    sessions = get("/api/sessions")
+    session = [s for s in sessions if s["id"] == fx_sid[0]][0]
+    assert session["narration_count"] >= 2 and session["render_count"] == 0, session
+    ok("summaries list narrations newest first; sessions count narrations and keep render_count")
+
+
+async def spoken_and_state(nid, fake):
+    assert any("Open db dot py first." == t for t in fake.texts), fake.texts[:5]
+    ok("the voice reads 'db.py' as 'db dot py' and the caption stays as written")
+
+
+async def tts_down(client, sid, fx):
+    repo = fx["repo"]
+    main = str(repo / "app" / "main.py")
+    started = await call(client, "start_narration", session_id=sid, title="Offline voice", root=str(repo))
+    nid = started["narration_id"]
+    result = await call(client, "add_steps", narration_id=nid, steps=[
+        {"say": "Voice is offline.", "file": main, "lines": "1", "starts": "def", "ends": "def"},
+    ])
+    assert result["ok"], result
+
+    def failed():
+        steps = get(f"/api/narrations/{nid}")["steps"]
+        return steps if steps and all(s["audio"] == "failed" for s in steps) else None
+
+    await wait_until(failed)
+    step_id = get(f"/api/narrations/{nid}")["steps"][0]["id"]
+    assert get_status(f"/api/narrations/{nid}/steps/{step_id}/audio") == 404
+    state = await call(client, "get_narration", narration_id=nid)
+    assert state["steps"][0]["audio"] == "failed", state
+    ok("TTS down: tools still succeed, steps are marked failed, and the audio route is 404")
+    return nid
+
+
+
+async def robustness(client, sid, fx):
+    repo = fx["repo"]
+    main = str(repo / "app" / "main.py")
+    nul = (await call(client, "start_narration", session_id=sid, title="NUL", root=str(repo)))["narration_id"]
+    result = await call(client, "add_steps", narration_id=nul, steps=[
+        {"say": "Kept before the bad one."},
+        {"say": "x", "file": main + "\0.py", "lines": "1", "starts": "def", "ends": "def"},
+        {"say": "Never saved."},
+    ])
+    assert result["ok"] is False and len(result["accepted"]) == 1 and result["failed"]["index"] == 1, result
+    assert "NUL" in result["errors"][0], result
+    state = await call(client, "get_narration", narration_id=nul)
+    assert [s["say"] for s in state["steps"]] == ["Kept before the bad one."], state
+    ok("a NUL byte in file is a failed step: earlier steps are kept, nothing raises")
+
+    bad_root = await call(client, "start_narration", session_id=sid, title="x", root=str(repo) + "\0")
+    assert bad_root["ok"] is False and "NUL" in bad_root["error"], bad_root
+    ok("a root with a NUL byte is refused without raising")
+
+    if os.geteuid() == 0:
+        ok("unreadable file check skipped (running as root can read any file)")
+    else:
+        locked = repo / "app" / "locked.py"
+        locked.write_text("def locked():\n    return 3\n")
+        locked.chmod(0)
+        try:
+            result = await call(client, "add_steps", narration_id=nul, steps=[
+                {"say": "Locked file.", "file": str(locked), "lines": "1", "starts": "def locked", "ends": "def locked"},
+            ])
+        finally:
+            locked.chmod(0o644)
+        assert result["ok"] is False and result["failed"]["index"] == 0 and "cannot read" in result["errors"][0], result
+        ok("an unreadable file is a failed step with a reason, not a crash")
+
+    far = await call(client, "add_steps", narration_id=nul, steps=[
+        {"say": "Wrong range.", "file": main, "lines": "1-2", "starts": "return 1", "ends": "return 1"},
+    ])
+    assert far["ok"] is False and "is on line(s) 6" in far["errors"][0], far
+    gone = await call(client, "add_steps", narration_id=nul, steps=[
+        {"say": "Nowhere.", "file": main, "lines": "1", "starts": "nonexistent words", "ends": "nonexistent words"},
+    ])
+    assert gone["ok"] is False and "not found anywhere in the file" in gone["errors"][0], gone
+    ok("starts is searched in the whole file and the lines where it is are reported")
+
+
+async def many_steps(client, sid, fx):
+    nid = (await call(client, "start_narration", session_id=sid, title="Long one", root=str(fx["repo"])))["narration_id"]
+    many = [{"say": f"Long point {n}."} for n in range(19)]
+    too_many = await call(client, "add_steps", narration_id=nid, steps=many)
+    assert too_many["ok"] is False and too_many["accepted"] == [], too_many
+    assert "at most 5" in too_many["errors"][0] and nid in too_many["errors"][0], too_many
+    assert get(f"/api/narrations/{nid}")["steps"] == []
+    ok("more than 5 points in one call saves nothing and says to send them in batches")
+    for n in range(0, 250, 5):
+        more = await call(client, "add_steps", narration_id=nid, steps=[{"say": f"Long point {k}."} for k in range(n, n + 5)])
+        assert more["ok"] and more["step_count"] == n + 5, more
+    half = await call(client, "add_steps", narration_id=nid, steps=[{"say": "Good."}, {"say": " "}, {"say": "Later."}])
+    assert half["ok"] is False and half["step_count"] == 251 and half["failed"]["index"] == 1, half
+    assert nid in half["next"] and "do NOT start a new narration" in half["next"], half
+    assert half["not_saved"] == [{"index": 1, "say": " "}, {"index": 2, "say": "Later."}], half
+    assert "2 from this call were NOT saved" in half["next"] and "ALL 2" in half["next"], half
+    said = [s["say"] for s in get(f"/api/narrations/{nid}")["steps"]]
+    assert said == [f"Long point {n}." for n in range(250)] + ["Good."], said[:5]
+    before = get(f"/api/narrations/{nid}")
+    assert get(f"/api/narrations/{nid}?since={before['rev']}")["steps"] == []
+    await wait_until(lambda: all(s["audio"] == "ready" for s in get(f"/api/narrations/{nid}")["steps"]), timeout=240)
+    mark = get(f"/api/narrations/{nid}")["rev"]
+    await call(client, "add_steps", narration_id=nid, steps=[{"say": "One more."}])
+    changed = get(f"/api/narrations/{nid}?since={mark}")
+    assert [s["say"] for s in changed["steps"]] == ["One more."] and changed["rev"] > mark, changed
+    assert len(get(f"/api/narrations/{nid}?since=junk")["steps"]) == 252
+    ok("asking for changes returns only the points added or changed since")
+    long_file = fx["repo"] / "app" / "long.py"
+    long_file.write_text("".join(f"line {n}\n" for n in range(1, 1001)))
+    whole = await call(client, "add_steps", narration_id=nid,
+                       steps=[{"say": "All of it.", "file": str(long_file), "lines": "1-1000", "starts": "line 1", "ends": "line 1000"}])
+    assert whole["ok"], whole
+    ok("a range can be any length")
+    ok("no step limit: 251 points over several calls, kept in order; a failure says to continue the same narration")
+
+
+def voice_order():
+    """The viewer's point and the next few come first; the rest stay in arrival order."""
+    sys.path.insert(0, str(ROOT))
+    from narration import Narrator
+
+    narrator = Narrator(None, None, "", None)
+    narrator.waiting = {f"s{n}": ("a", n, n) for n in range(1, 13)}
+    narrator.waiting["other"] = ("b", 8, 13)
+    narrator.focus("a", 8)
+    order = []
+    while narrator.waiting:
+        order.append(narrator._next_step()[0])
+        if len(order) == 2:
+            narrator.focus("a", 3)  # the reader jumps back while voices are being made
+    assert order == ["s8", "s9", "s3", "s4", "s5", "s6", "s7", "s1", "s2", "s10", "s11", "s12", "other"], order
+    ok("the voice for the point on screen and the next few is made before the rest")
+
+
+async def ui_setup(client, sid, fx):
+    """Files and narrations the browser checks need: a walk through a long file, and one still being made."""
+    repo = fx["repo"]
+    (repo / "app" / "main.py").write_text("def main():\n    print('hello')\n    return 0\n")
+    (repo / "app" / "big.py").write_text("".join(f"line {n}\n" if n != 150 else "TARGET = True\n" for n in range(1, 201)))
+    main = str(repo / "app" / "main.py")
+    big = str(repo / "app" / "big.py")
+    walk = (await call(client, "start_narration", session_id=sid, title="UI walk", root=str(repo)))["narration_id"]
+    result = await call(client, "add_steps", narration_id=walk, steps=[
+        {"say": "Intro for the walk.", "chapter": "Start"},
+        {"say": "The main function.", "file": main, "lines": "1-2", "starts": "def main", "ends": "print('hello')", "chapter": "Main"},
+        {"say": "It returns zero.", "file": main, "lines": "3", "starts": "return 0", "ends": "return 0"},
+        {"say": "Far down the file.", "file": big, "lines": "150", "starts": "TARGET", "ends": "TARGET", "chapter": "Deep"},
+    ])
+    assert result["ok"], result
+    live = (await call(client, "start_narration", session_id=sid, title="Still being made", root=str(repo)))["narration_id"]
+    await call(client, "add_steps", narration_id=live, steps=[{"say": "The first point."}])
+    return walk, live
+
+
+async def ui_checks(sid, walk, changes, live, client, walk_root):
+    from playwright.async_api import async_playwright, expect
+
+    errors: list[str] = []
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+        page = await browser.new_page(viewport={"width": 1280, "height": 800})
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        count = page.locator(".narr-count")
+        requests: list[tuple[str, str]] = []
+        page.on("request", lambda r: requests.append((r.method, r.url)))
+
+        # the dashboard lists narrations under their session
+        await page.goto(BASE + f"/s/{sid}")
+        await page.get_by_role("button", name="Show renders in Narration tests").click()
+        await page.locator('button[title="UI walk"]').click()
+        await expect(page).to_have_url(f"{BASE}/s/{sid}/n/{walk}")
+        ok("the sidebar lists narrations under the session and opens the player")
+
+        await expect(count).to_have_text("1 of 4")
+        await expect(page.locator(".narr-card")).to_contain_text("Intro for the walk.")
+        await expect(page.get_by_text("4 points ·")).to_be_visible()
+        await expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
+        await page.wait_for_timeout(2500)  # longer than a clip: it must not start or advance by itself
+        await expect(count).to_have_text("1 of 4")
+        assert await page.evaluate("document.querySelector('audio').paused")
+        ok("opening shows the first point, paused, with the point count and length")
+
+        await page.get_by_role("button", name="Play", exact=True).click()
+        await expect(page.get_by_role("button", name="Pause")).to_be_visible()
+        await expect(count).to_have_text("1 of 4")
+        await page.keyboard.press("Space")
+        await expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
+        await page.keyboard.press("Space")
+        await expect(page.get_by_role("button", name="Pause")).to_be_visible()
+        ok("Play starts the walk and Space pauses and resumes it")
+
+        # one bar for the current point, seekable like a video (the fake clip is 2 seconds)
+        bar = page.get_by_role("slider", name="Position in this point")
+        await expect(bar).to_have_count(1)
+        await expect(bar).to_be_enabled()
+        now = "document.querySelector('audio').currentTime"
+        box = await bar.bounding_box()
+        await page.mouse.click(box["x"] + box["width"] * 0.6, box["y"] + box["height"] / 2)
+        at = await page.evaluate(now)
+        assert 0.9 < at < 1.7, at
+        await expect(page.get_by_role("button", name="Pause")).to_be_visible()
+        await page.keyboard.press("Space")  # the bar has focus: Space still pauses
+        await expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
+        await page.mouse.click(box["x"] + box["width"] * 0.25, box["y"] + box["height"] / 2)
+        await page.wait_for_timeout(500)
+        at = await page.evaluate(now)
+        assert 0.3 < at < 0.7, at
+        assert await page.evaluate("document.querySelector('audio').paused")
+        await expect(count).to_have_text("1 of 4")
+        await page.keyboard.press("Space")
+        await expect(page.get_by_role("button", name="Pause")).to_be_visible()
+        assert await page.evaluate(now) >= 0.3, "Play resumes from the clicked place"
+        ok("the progress bar seeks within the current point and keeps playing or paused as it was")
+
+        await expect(page.get_by_text("You are at the end")).to_be_visible(timeout=30000)
+        await expect(page.locator(".narr-files")).to_contain_text("app/big.py")
+        ok("auto-advance reaches the end card, which lists the files covered")
+
+        await page.locator(".narr-end").get_by_role("button", name="Replay").click()
+        await expect(count).to_have_text("1 of 4")
+        await page.get_by_role("button", name="The main function.").click()
+        await expect(count).to_have_text("2 of 4")
+        await expect(page.locator(".narr-line.is-lit")).to_have_count(2)
+        await expect(page.locator(".narr-line.is-lit").first).to_contain_text("def main")
+        await page.get_by_role("button", name="Previous", exact=True).click()
+        await expect(count).to_have_text("1 of 4")
+        await page.get_by_role("button", name="Next", exact=True).click()
+        await expect(count).to_have_text("2 of 4")
+        ok("point buttons, Previous, Next and Replay work")
+
+        await page.get_by_role("button", name="It returns zero.").click()
+        await expect(page.locator(".narr-line.is-lit")).to_have_count(1)
+        await expect(page.locator(".narr-line.is-lit")).to_contain_text("return 0")
+        await expect(page.locator(".narr-line.is-dim").first).to_be_visible()
+        ok("the current range is highlighted on the right line and other lines are dimmed")
+
+        await page.get_by_role("button", name="Far down the file.").click()
+        lit = page.locator(".narr-line.is-lit")
+        await expect(lit).to_contain_text("TARGET")
+        code_box = await page.locator(".narr-code").bounding_box()
+        lit_box = await lit.bounding_box()
+        assert lit_box and code_box and lit_box["y"] - code_box["y"] < code_box["height"] * 0.5, (lit_box, code_box)
+        await expect(page.get_by_role("button", name="Back to current point")).to_have_count(0)
+        ok("a far line scrolls into view without showing the back button")
+
+        await expect(page.get_by_role("button", name="Pause")).to_be_visible()
+        await page.locator(".narr-code").hover()
+        await page.mouse.wheel(0, 400)
+        back = page.get_by_role("button", name="Back to current point")
+        await expect(back).to_be_visible()
+        await expect(page.get_by_role("button", name="Pause")).to_be_visible()
+        assert not await page.evaluate("document.querySelector('audio').paused"), "scrolling must not stop the sound"
+        scrolled = await page.locator(".narr-code").evaluate("e => e.scrollTop")
+        await page.get_by_role("button", name="Pause").click()
+        await expect(back).to_be_visible()  # pausing does not pull the reader back
+        assert await page.locator(".narr-code").evaluate("e => e.scrollTop") == scrolled
+        ok("scrolling keeps the sound playing, and pausing leaves the code where the reader put it")
+        await back.click()
+        await expect(back).to_have_count(0)
+        await page.get_by_role("button", name="Play", exact=True).click()
+        await expect(page.get_by_role("button", name="Pause")).to_be_visible()
+        ok("Back to current point re-attaches the code")
+
+        await page.goto(BASE + f"/s/{sid}/n/{changes}")
+        await page.get_by_role("button", name="Play", exact=True).click()
+        await expect(page.locator(".narr-line.is-del").first).to_be_visible()
+        await expect(page.locator(".narr-line.is-add").first).to_be_visible()
+        colour = await page.locator(".narr-line.is-del").first.evaluate("e => getComputedStyle(e).backgroundColor")
+        assert colour not in ("rgba(0, 0, 0, 0)", "transparent"), colour
+        ok("comparison view colours removed and added lines")
+
+        await page.goto(BASE + f"/s/{sid}/n/{walk}")
+        await page.get_by_role("button", name="Play", exact=True).click()
+        await expect(page.get_by_text("You are at the end")).to_be_visible(timeout=30000)
+        await page.goto(BASE + f"/s/{sid}/n/{walk}")
+        await page.get_by_role("button", name="Play", exact=True).click()
+        await expect(count).to_have_text("1 of 4")
+        await page.get_by_role("button", name="It returns zero.").click()
+        await page.reload()
+        await expect(page.get_by_role("button", name="Resume from point 3")).to_be_visible()
+        ok("a saved position is offered when the narration is opened again")
+
+        # a new render must not take the reader away from the narration
+        await call(client, "render", session_id=sid, title="Side render", markdown="# Side\n\nSome text.")
+        await page.wait_for_timeout(1500)
+        assert f"/n/{walk}" in page.url, page.url
+        await expect(page.get_by_role("button", name="New render")).to_be_visible()
+        ok("a render published while a narration is playing does not move the reader; a notice offers it")
+
+        # one session, one timeline, inside the normal dashboard
+        await page.goto(BASE + f"/s/{sid}/n/{walk}")
+        await expect(page.get_by_role("button", name="Show or hide sessions")).to_be_visible()
+        panel = page.get_by_role("complementary", name="Points and history")
+        await expect(panel.get_by_role("navigation", name="Points")).to_be_visible()
+        await panel.get_by_role("button", name="The main function.").click()  # picking a point shows it
+        await expect(count).to_have_text("2 of 4")
+        await panel.get_by_role("button", name="history").click()
+        await expect(panel.get_by_text("Side render")).to_be_visible()
+        await expect(panel.get_by_text("UI walk")).to_be_visible()
+        await panel.get_by_role("button", name="points").click()
+        await expect(panel.get_by_role("navigation", name="Points")).to_be_visible()
+        await page.keyboard.press("]")
+        await expect(page).not_to_have_url(f"{BASE}/s/{sid}/n/{walk}")
+        await page.keyboard.press("[")
+        await expect(page).to_have_url(f"{BASE}/s/{sid}/n/{walk}")
+        ok("the player sits in the dashboard, with Points and History tabs and previous/next across both kinds")
+
+        # following the session: new items of either kind open by themselves, until Play is pressed
+        follow = (await call(client, "start_session", name="Follow check", agent="Test"))["session_id"]
+        first = await call(client, "render", session_id=follow, title="A doc", markdown="Text.")
+        await page.goto(BASE + f"/s/{follow}")
+        await expect(page.get_by_role("heading", name="A doc")).to_be_visible()
+        story = await call(client, "start_narration", session_id=follow, title="A story", root=walk_root)
+        await expect(page).to_have_url(f"{BASE}/s/{follow}/n/{story['narration_id']}")
+        await call(client, "add_steps", narration_id=story["narration_id"], steps=[{"say": "Only point."}])
+        second = await call(client, "render", session_id=follow, title="Later doc", markdown="More.")
+        await expect(page).to_have_url(f"{BASE}/s/{follow}/r/{second['render_id']}")
+        assert [first["number"], story["number"], second["number"]] == [1, 2, 3], (first, story, second)
+        await page.get_by_role("button", name="Previous render").click()
+        await page.get_by_role("button", name="Play", exact=True).click()
+        await call(client, "render", session_id=follow, title="Third doc", markdown="Even more.")
+        await expect(page.get_by_role("button", name="New render")).to_be_visible()
+        assert f"/n/{story['narration_id']}" in page.url, page.url
+        ok("documents and narrations share numbers; following opens new ones until a narration is playing")
+
+        # light updates: each file once per visit, then only changes
+        requests.clear()
+        await page.goto(BASE + f"/s/{sid}/n/{walk}")
+        for label in ("The main function.", "Far down the file.", "It returns zero.", "Far down the file."):
+            await page.get_by_role("button", name=label).click()
+        await expect(page.locator(".narr-line.is-lit")).to_contain_text("TARGET")
+        await call(client, "render", session_id=sid, title="Another side render", markdown="Text.")
+        await page.wait_for_timeout(1500)
+        files = [u for _, u in requests if f"/api/narrations/{walk}/files/" in u]
+        assert len(files) == len(set(files)) == 2, files
+        updates = [u for _, u in requests if f"/api/narrations/{walk}?since=" in u]
+        assert updates[0].endswith("since=-1") and len(updates) > 1 and not updates[-1].endswith("since=-1"), updates
+        assert any(m == "POST" and f"/api/narrations/{walk}/focus?position=4" in u for m, u in requests), requests
+        ok("each file is downloaded once, updates ask only for changes, and the point on screen is reported")
+
+        # points added at the end: soon after, they play on; much later, they wait for a click
+        await page.goto(BASE + f"/s/{sid}/n/{live}")
+        await page.get_by_role("button", name="Play", exact=True).click()
+        end_card = page.locator(".narr-end")
+        await expect(end_card).to_contain_text("Points added later appear here.", timeout=20000)
+        await expect(page.get_by_text("still being created")).to_have_count(0)
+        await call(client, "add_steps", narration_id=live, steps=[{"say": "The second point."}])
+        await expect(count).to_have_text("2 of 2", timeout=30000)
+        await expect(page.get_by_role("button", name="Pause")).to_be_visible()
+        ok("points added soon after the end play on by themselves")
+
+        await expect(end_card).to_be_visible(timeout=20000)
+        await page.evaluate("(() => { const now = Date.now; Date.now = () => now() + 180000 })()")  # three minutes pass
+        await call(client, "add_steps", narration_id=live, steps=[{"say": "Much later."}, {"say": "And more."}])
+        resume = end_card.get_by_role("button", name="Continue with 2 new points")
+        await expect(resume).to_be_visible(timeout=20000)
+        await page.wait_for_timeout(2500)
+        assert await page.evaluate("document.querySelector('audio').paused"), "late points must not start sound"
+        await expect(count).to_have_text("2 of 4")
+        await resume.click()
+        await expect(count).to_have_text("3 of 4")
+        await expect(page.get_by_role("button", name="Pause")).to_be_visible()
+        ok("points added later wait for Continue, then play from the first new one")
+
+        assert not errors, errors  # checked before the deliberate 404 below
+        ok("no console or page errors on the player pages")
+
+        await page.goto(BASE + f"/s/{sid}/n/n_missing")
+        await expect(page.get_by_text("Narration not found")).to_be_visible()
+        ok("an unknown narration shows a not-found message")
+
+        if SHOTS:
+            await page.goto(BASE + f"/s/{sid}/n/{walk}")
+            await page.get_by_role("button", name="Play", exact=True).click()
+            await page.get_by_role("button", name="Far down the file.").click()
+            await expect(page.locator(".narr-line.is-lit")).to_contain_text("TARGET")
+            await page.get_by_role("button", name="Pause").click()
+            await page.wait_for_timeout(600)
+            await page.screenshot(path=f"{SHOTS}/narration-dark.png")
+            await page.get_by_role("button", name="Narration in light mode").click()
+            await page.wait_for_timeout(300)
+            await page.screenshot(path=f"{SHOTS}/narration-light.png")
+            await page.goto(BASE + f"/s/{sid}/n/{changes}")
+            await page.get_by_role("button", name="Play", exact=True).click()
+            await expect(page.locator(".narr-line.is-del").first).to_be_visible()
+            await page.wait_for_timeout(300)
+            await page.screenshot(path=f"{SHOTS}/narration-diff-light.png")
+            ok(f"screenshots saved in {SHOTS}")
+
+        await browser.close()
+
+
+async def ui_voice_down(sid, nid):
+    from playwright.async_api import async_playwright, expect
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+        page = await browser.new_page(viewport={"width": 1280, "height": 800})
+        await page.goto(BASE + f"/s/{sid}/n/{nid}")
+        await expect(page.get_by_text("Voice unavailable — read and press Next")).to_be_visible(timeout=30000)
+        await page.wait_for_timeout(800)
+        await expect(page.get_by_role("button", name="Pause")).to_have_count(0)
+        await browser.close()
+    ok("voice unavailable: the page says so, does not advance, and offers Next")
+
+
+def old_database_upgrade(work: str):
+    """Narrations saved before numbers were shared get numbers after the session's renders."""
+    sys.path.insert(0, str(ROOT))
+    from db import DB
+
+    path = Path(work) / "old.db"
+    db = DB(path)
+    sid = db.create_session("old", None)
+    db.add_render(sid, "one", None, None, "x")
+    a = db.create_narration(sid, "first", "/tmp", None, None)["id"]
+    b = db.create_narration(sid, "second", "/tmp", None, None)["id"]
+    con = sqlite3.connect(path)
+    con.execute("ALTER TABLE narrations DROP COLUMN number")
+    con.execute("ALTER TABLE narrations DROP COLUMN rev")
+    con.execute("ALTER TABLE narration_steps DROP COLUMN rev")
+    con.commit()
+    con.close()
+    db = DB(path)
+    assert [db.narration(a)["number"], db.narration(b)["number"]] == [2, 3]
+    assert db.add_render(sid, "two", None, None, "y")["number"] == 4
+    assert DB(path).narration(a)["number"] == 2  # opening it again changes nothing
+    assert DB(path).narration(a)["rev"] == 0
+    ok("an older database is upgraded: existing narrations are numbered after the renders")
+
+
+async def run_all(db_path: str, fx: dict, fake: FakeVoice):
+    global fx_sid
+    proc = start_server(db_path, str(fx["allowed"]), fake.url)
+    try:
+        async with Client(BASE + "/mcp") as client:
+            sid = await call(client, "start_session", name="Narration tests", agent="Test")
+            sid = sid["session_id"]
+            fx["sid"] = sid
+            fx["db"] = db_path
+            fx_sid = [sid]
+            await validation(client, sid, fx)
+            await robustness(client, sid, fx)
+            nid = await feature_and_snapshot(client, sid, fx)
+            await finish_rules(client, nid, fx)
+            cid = await versions(client, sid, fx)
+            await bad_revisions(client, sid, fx)
+            await audio_and_links(client, nid, cid)
+            await spoken_and_state(nid, fake)
+            await many_steps(client, sid, fx)
+            walk, live = await ui_setup(client, sid, fx)
+            await wait_until(lambda: all(s["audio"] == "ready" for s in get(f"/api/narrations/{walk}")["steps"]))
+            await ui_checks(sid, walk, cid, live, client, str(fx["repo"]))
+    finally:
+        stop_server(proc)
+    # a second server with the voice server down
+    down = start_server(db_path + ".down", str(fx["allowed"]), f"http://127.0.0.1:{free_port()}/tts")
+    try:
+        async with Client(BASE + "/mcp") as client:
+            sid = (await call(client, "start_session", name="Offline", agent="Test"))["session_id"]
+            fx["sid"] = sid
+            fx["db"] = db_path
+            down_nid = await tts_down(client, sid, fx)
+            await ui_voice_down(sid, down_nid)
+    finally:
+        stop_server(down)
+
+
+fx_sid: list = []
+
+
+if __name__ == "__main__":
+    fake = FakeVoice()
+    with tempfile.TemporaryDirectory() as tmp:
+        fixture = make_fixture(Path(tmp))
+        old_database_upgrade(tmp); voice_order()
+        asyncio.run(run_all(f"{tmp}/narration.db", fixture, fake))
+    fake.close()
+    print("ALL PASSED")

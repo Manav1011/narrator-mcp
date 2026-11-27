@@ -3,7 +3,7 @@
 @custom-variant dark (&:is(.dark *));
 
 /* shadcn variables mapped to the approved palettes: light by default, dark under .dark */
-:root{
+:root,.light{
   --radius:0.5rem;
   --background:#F7F7F7; --foreground:#151515;
   --card:#FFFFFF; --card-foreground:#151515;

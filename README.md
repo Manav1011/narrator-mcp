@@ -55,6 +55,53 @@ render. A pass does not guarantee that a diagram is readable or a chart is corre
 Open any render and press the download button in the top bar. The PDF is A4 and keeps the dark theme.
 Wide diagrams are scaled down to fit the page.
 
+## Narrator
+
+An agent can narrate code: a voiced walk-through that plays in the browser, with the code shown
+line by line. Narrations work for a feature (files on disk now), a commit (`base=<sha>^`, `ref=<sha>`)
+or uncommitted changes (`base=HEAD`, with a before and after diff).
+
+| Tool | Inputs | Result |
+|---|---|---|
+| `start_narration` | `session_id`, `title`, `root`, `base?`, `ref?` | `narration_id`, `url` |
+| `add_steps` | `narration_id`, `steps` (1 to 5 per call, any number in total: `say`, `file?`, `lines?`, `starts?`, `ends?`, `side?`, `chapter?`) | `accepted`; or `failed` and `not_saved` |
+| `get_narration` | `narration_id` | Title and steps (no file contents) |
+
+Documents and narrations share a session: call `start_session` once, then use `render` for things to
+read and the narration tools for walk-throughs. They share one numbering, appear in the same sidebar,
+history and search, and `[` `]` move through both. A narration's points are in the right column, beside
+History. The bar under the caption shows the current point; click or drag it to move within that point. A new item opens by itself while the page is following; pressing Play stops that, and a
+button offers anything new.
+
+Long narrations stay light: the page downloads each file once, then only the points that changed.
+The voice for the point on screen and the next few is made before the rest.
+
+A narration never closes: an agent can add points to its end at any time. At the last point the player
+shows an end screen. Points that arrive within two minutes play on by themselves; later ones wait for
+a Continue button. A file shown again later is the copy saved when the narration first used it.
+
+Agents send only absolute paths, line ranges and short explanations. The server reads the files itself.
+
+Narrations need the voice server and ffmpeg. Start the voice server (the binary is in the speech
+research project) on the port that `TTS_URL` points to:
+
+```bash
+~/Documents/speech-to-text-research/.venv/bin/pocket-tts serve --port 8001
+```
+
+| Variable | Default |
+|---|---|
+| `AGENT_RENDERER_ROOTS` | `~/Documents` (folders, separated by `:`, that narrations may read) |
+| `TTS_URL` | `http://localhost:8001/tts` |
+
+If the voice server is down, the narration still works: its points are marked "Voice unavailable"
+and the page does not advance past them. Audio is cached in `audio/` next to the database.
+
+Security: a narration can read any text file under `root` that is inside `AGENT_RENDERER_ROOTS`,
+except `.git` data, secret and key files (for example `.env`, `*.pem`, `id_rsa*`), binary files and
+files over 1 MB. Anything a local process can reach through the server is readable by it, so keep
+`AGENT_RENDERER_ROOTS` to folders you are happy to share with the agents you connect.
+
 ## Settings and data
 
 | Variable | Default |
@@ -70,9 +117,10 @@ and write renders, so do not send secrets. There is no delete button; remove the
 
 ```bash
 .venv/bin/python tests/test_render.py
+.venv/bin/python tests/test_narration.py
 ```
 
-Needs a built dashboard. It uses port 8797 and a temporary database.
+Needs a built dashboard and ffmpeg. They use ports 8797 and 8798, temporary databases and a fake voice server.
 
 ## Known limits
 

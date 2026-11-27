@@ -1,0 +1,71 @@
+"""Narration voice: sends text to the local pocket-tts server, re-encodes it with ffmpeg and caches it."""
+import hashlib
+import os
+import re
+import subprocess
+import tempfile
+import urllib.request
+import uuid
+import wave
+from pathlib import Path
+
+VOICE = "alba"  # the narration voice; fixed
+
+
+def tts_url() -> str:
+    return os.environ.get("TTS_URL", "http://localhost:8001/tts")
+
+
+def spoken_text(say: str) -> str:
+    """What the voice reads: identifiers and paths are split into words, the caption stays as written."""
+    text = say.replace("`", "")
+    text = text.replace("e.g.", "\x00eg\x00").replace("i.e.", "\x00ie\x00")  # protected abbreviations
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)  # camelCase
+    text = re.sub(r"(?<=[A-Za-z])\.(?=[A-Za-z0-9])", " dot ", text)  # db.py, index.html
+    text = text.replace("_", " ").replace("/", " slash ")
+    text = text.replace("\x00eg\x00", "e.g.").replace("\x00ie\x00", "i.e.")
+    return re.sub(r" {2,}", " ", text).strip()
+
+
+def cache_path(audio_dir: Path, spoken: str) -> Path:
+    key = hashlib.sha256(f"{VOICE}\0{spoken}".encode()).hexdigest()
+    return audio_dir / f"{key}.wav"
+
+
+def duration(path: Path) -> float:
+    with wave.open(str(path), "rb") as wav:
+        return wav.getnframes() / wav.getframerate()
+
+
+def _fetch(text: str) -> bytes:
+    boundary = uuid.uuid4().hex
+    body = b""
+    for name, value in (("text", text), ("voice_url", VOICE)):
+        body += f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+        body += value.encode("utf-8") + b"\r\n"
+    body += f"--{boundary}--\r\n".encode()
+    req = urllib.request.Request(
+        tts_url(), data=body, method="POST",
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(req, timeout=300) as res:
+        return res.read()
+
+
+def synthesize(spoken: str, audio_dir: Path) -> float:
+    """Makes (or reuses) the WAV for this text and returns its duration in seconds. Blocking."""
+    final = cache_path(audio_dir, spoken)
+    if not final.is_file():
+        audio_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        raw = _fetch(spoken)
+        with tempfile.TemporaryDirectory(dir=audio_dir) as tmp:
+            raw_path, out_path = Path(tmp) / "raw.wav", Path(tmp) / "out.wav"
+            raw_path.write_bytes(raw)
+            # re-encode: fixes the streamed header, 48 kHz mono, loudness normalised (same as explainer/pipeline/tts.ts)
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-i", str(raw_path), "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+                 "-ar", "48000", "-ac", "1", str(out_path)],
+                check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=300,
+            )
+            os.replace(out_path, final)
+    return duration(final)

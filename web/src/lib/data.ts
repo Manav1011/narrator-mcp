@@ -1,6 +1,6 @@
 export type Session = {
   id: string; name: string; agent: string | null; created_at: string
-  render_count: number; last_activity: string
+  render_count: number; narration_count: number; last_activity: string
 }
 export type Summary = {
   id: string; session_id: string; number: number; title: string; created_at: string; version: number
@@ -8,6 +8,9 @@ export type Summary = {
 export type FullRender = Summary & {
   subtitle: string | null; section: string | null; markdown: string; latest_version: number
 }
+
+/** One entry in a session's timeline: a document or a narration. Narrations are always version 1. */
+export type Item = Summary & { kind: 'render' | 'narration'; step_count?: number }
 
 /** Leave version out for the latest content. */
 export const renderUrl = (id: string, version?: number, suffix = '') =>
