@@ -80,6 +80,9 @@ A narration never closes: an agent can add points to its end at any time. At the
 shows an end screen. Points that arrive within two minutes play on by themselves; later ones wait for
 a Continue button. A file shown again later is the copy saved when the narration first used it.
 
+The caption at the bottom marks the word being spoken. The voice gives no word
+timings, so they are estimated from word length and the pauses in the audio; expect small drift.
+
 Agents send only absolute paths, line ranges and short explanations. The server reads the files itself.
 
 Narrations need the voice server and ffmpeg. Start the voice server (the binary is in the speech

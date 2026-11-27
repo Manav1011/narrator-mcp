@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Annotated
 
@@ -13,6 +14,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 import editing
+import tts
 import narration as narration_module
 from db import DB
 from validator import ValidationUnavailable, Validator
@@ -452,6 +454,17 @@ async def api_narration_audio(request: Request):
     if path is None:
         return JSONResponse({"error": "Audio not ready"}, 404)
     return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-cache"})
+
+
+@mcp.custom_route("/api/narrations/{nid}/steps/{step}/pauses", methods=["GET"])
+async def api_narration_pauses(request: Request):
+    path = narrator.audio_path(request.path_params["nid"], request.path_params["step"])
+    if path is None:
+        return JSONResponse({"error": "Audio not ready"}, 404)
+    try:
+        return JSONResponse(await asyncio.to_thread(tts.pauses, path))
+    except (OSError, subprocess.SubprocessError):
+        return JSONResponse([])  # the captions are then timed by word length alone
 
 
 @mcp.custom_route("/events", methods=["GET"])

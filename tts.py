@@ -1,4 +1,5 @@
 """Narration voice: sends text to the local pocket-tts server, re-encodes it with ffmpeg and caches it."""
+import functools
 import hashlib
 import os
 import re
@@ -35,6 +36,19 @@ def cache_path(audio_dir: Path, spoken: str) -> Path:
 def duration(path: Path) -> float:
     with wave.open(str(path), "rb") as wav:
         return wav.getnframes() / wav.getframerate()
+
+
+@functools.lru_cache(maxsize=1024)  # a cached clip never changes
+def pauses(path: Path) -> tuple[tuple[float, float], ...]:
+    """The silences in a clip, as (start, end) seconds. The player uses them to time the captions. Blocking."""
+    log = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af", "silencedetect=noise=-35dB:d=0.18",
+         "-f", "null", "-"],
+        check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+    ).stderr
+    starts = [max(0.0, float(x)) for x in re.findall(r"silence_start: (-?[\d.]+)", log)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", log)]
+    return tuple(zip(starts, ends))
 
 
 def _fetch(text: str) -> bytes:

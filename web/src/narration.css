@@ -52,7 +52,10 @@
 .narr-back{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .narr-foot{border-top:1px solid var(--border);background:var(--card);padding:8px 14px 10px;display:flex;flex-direction:column;gap:6px}
 .narr-status{display:flex;align-items:center;gap:10px;min-height:18px;margin:0;font-size:13px;color:var(--muted-foreground)}
-.narr-caption{margin:0;font-size:17px;line-height:1.45}
+.narr-caption{font-size:17px;line-height:1.45}
+.narr-words{margin:0}
+.narr-word{border-radius:4px}
+.narr-word.is-now{background:var(--primary);color:#fff;box-shadow:0 0 0 2px var(--primary)}
 /* one bar for the current point: the native range input, so click, drag and arrow keys all work */
 .narr-progress{appearance:none;width:100%;height:16px;margin:0;background:transparent;cursor:pointer}
 .narr-progress:disabled{cursor:default;opacity:.5}

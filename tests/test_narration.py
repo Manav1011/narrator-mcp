@@ -506,6 +506,31 @@ def voice_order():
     ok("the voice for the point on screen and the next few is made before the rest")
 
 
+def caption_timing():
+    """The word timing runs in the browser; node can run the same file."""
+    script = """
+    import {splitWords, wordSpans, wordAt} from './web/src/lib/captions.ts'
+    const words = splitWords('One two. Three four five, six. Seven.')
+    const pauses = [[0, 0.25], [1.5, 1.9], [4.0, 4.3], [5.0, 5.4], [6.6, 7]]
+    const spans = wordSpans(words, 7, pauses)
+    console.log(JSON.stringify({sentences: words.map(w => w.sentence), spans,
+      at: [0, 0.3, 1.7, 1.95].map(t => wordAt(spans, t)), plain: wordSpans(words, 7, []),
+      silent: wordSpans(words, 2, [[0, 2]])}))
+    """
+    out = json.loads(subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", script], cwd=ROOT,
+                                    check=True, capture_output=True, text=True).stdout)
+    spans = out["spans"]
+    assert out["sentences"] == [0, 0, 1, 1, 1, 1, 2], out
+    starts = [round(s["start"], 2) for s in spans]
+    # each sentence and the comma clause begin where their pause ends
+    assert starts[0] == 0.25 and starts[2] == 1.9 and starts[5] == 4.3 and starts[6] == 5.4, starts
+    assert round(spans[1]["end"], 2) == 1.5 and round(spans[-1]["end"], 2) == 6.6, spans
+    for key in ("spans", "plain", "silent"):
+        assert len(out[key]) == 7 and all(a["start"] <= a["end"] <= b["start"] + 1e-6 for a, b in zip(out[key], out[key][1:])), key
+    assert out["at"] == [-1, 0, 1, 2], out["at"]  # nothing yet, first word, held through a pause, next sentence
+    ok("caption timing: pauses pin the punctuation, words stay in order, and a silent clip still works")
+
+
 async def ui_setup(client, sid, fx):
     """Files and narrations the browser checks need: a walk through a long file, and one still being made."""
     repo = fx["repo"]
@@ -698,6 +723,39 @@ async def ui_checks(sid, walk, changes, live, client, walk_root):
         assert f"/n/{story['narration_id']}" in page.url, page.url
         ok("documents and narrations share numbers; following opens new ones until a narration is playing")
 
+        # captions: at the bottom, with the spoken word lit
+        await page.goto(BASE + f"/s/{sid}/n/{walk}")
+        await page.get_by_role("button", name="The main function.").click()
+        caption = page.locator(".narr-foot .narr-caption")
+        await expect(caption).to_have_text("The main function.")
+        await expect(caption.locator(".narr-word.is-now")).to_have_count(0)
+        await page.get_by_role("button", name="Play", exact=True).click()
+        seen = set()
+        for _ in range(14):
+            now = caption.locator(".narr-word.is-now")
+            if await now.count():
+                seen.add(await now.first.inner_text())
+            await page.wait_for_timeout(100)
+        assert len(seen) >= 2, seen
+        ok("the bottom caption lights the word being spoken and it moves with the audio")
+
+        await page.get_by_role("button", name="Far down the file.").click()
+        await page.get_by_role("button", name="Pause").click()
+        bar = page.get_by_role("slider", name="Position in this point")
+        await expect(bar).to_be_enabled()
+        await bar.focus()
+        await page.keyboard.press("End")
+        await page.keyboard.press("ArrowLeft")
+        await expect(caption.locator(".narr-word.is-now")).to_have_text("file.")
+        await page.keyboard.press("Home")
+        await expect(caption.locator(".narr-word.is-now")).to_have_count(0)
+        ok("seeking moves the lit word, also while paused")
+        await page.get_by_role("button", name="Hide captions").click()
+        await expect(caption).to_have_count(0)
+        await page.get_by_role("button", name="Show captions").click()
+        await expect(caption).to_have_count(1)
+        ok("CC hides and shows the caption")
+
         # light updates: each file once per visit, then only changes
         requests.clear()
         await page.goto(BASE + f"/s/{sid}/n/{walk}")
@@ -752,6 +810,12 @@ async def ui_checks(sid, walk, changes, live, client, walk_root):
             await page.get_by_role("button", name="Pause").click()
             await page.wait_for_timeout(600)
             await page.screenshot(path=f"{SHOTS}/narration-dark.png")
+            await page.get_by_role("button", name="The main function.").click()
+            await page.get_by_role("button", name="Play", exact=True).click()
+            await expect(page.locator(".narr-caption .narr-word.is-now")).to_be_visible()
+            await page.get_by_role("button", name="Pause").click()
+            await page.screenshot(path=f"{SHOTS}/caption-dark.png")
+            await page.get_by_role("button", name="Far down the file.").click()
             await page.get_by_role("button", name="Narration in light mode").click()
             await page.wait_for_timeout(300)
             await page.screenshot(path=f"{SHOTS}/narration-light.png")
@@ -848,7 +912,7 @@ if __name__ == "__main__":
     fake = FakeVoice()
     with tempfile.TemporaryDirectory() as tmp:
         fixture = make_fixture(Path(tmp))
-        old_database_upgrade(tmp); voice_order()
+        old_database_upgrade(tmp); voice_order(); caption_timing()
         asyncio.run(run_all(f"{tmp}/narration.db", fixture, fake))
     fake.close()
     print("ALL PASSED")

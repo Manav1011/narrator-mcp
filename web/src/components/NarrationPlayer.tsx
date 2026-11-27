@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Captions, CaptionsOff, Check, Moon, Play, Pause, RotateCcw, SkipBack, SkipForward, Sun, Volume2, VolumeX } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { NarrationCaption } from '@/components/NarrationCaption'
 import { NarrationCode } from '@/components/NarrationCode'
 import { pad } from '@/lib/format'
 import { load, save } from '@/lib/storage'
@@ -101,6 +102,10 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
       })
       .catch(() => setView((old) => (old.status === 'ready' ? old : { status: 'error' })))
   }, [narrationId, sessionId, tick, attempt])
+
+  const stepId = step?.id
+  const clock = useCallback(() => (loaded.current === stepId ? audio.current?.currentTime ?? null : null), [stepId])
+  const words = step && <NarrationCaption key={step.id} narrationId={narrationId} step={step} clock={clock} />
 
   const seek = (to: number, keepPlaying: boolean) => {
     if (!steps.length) return
@@ -297,7 +302,7 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
     body = (
       <div className="narr-center">
         <div className="narr-card">
-          <p className="narr-card-text">{step.say}</p>
+          <div className="narr-card-text">{words}</div>
         </div>
       </div>
     )
@@ -374,7 +379,7 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
               <Button variant="outline" size="sm" onClick={() => begin(resumeAt)}>Resume from point {resumeAt + 1}</Button>
             )}
           </div>
-          {captions && <p className="narr-caption">{steps[idx].say}</p>}
+          {captions && <div className="narr-caption">{words}</div>}
           <input
             type="range"
             className="narr-progress"
