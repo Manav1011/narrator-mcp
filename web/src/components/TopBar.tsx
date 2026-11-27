@@ -5,7 +5,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { getJson, renderUrl, type FullRender, type Session, type Summary } from '@/lib/data'
-import { copy, downloadPdf, pad } from '@/lib/format'
+import { copy, downloadFile, pad } from '@/lib/format'
+import type { Mode } from '@/render/theme'
 import { toast } from 'sonner'
 import { CopyId } from './CopyId'
 
@@ -13,6 +14,7 @@ type Props = {
   session?: Session; current?: Summary; position: number; total: number
   oldVersion?: number; onVersion: (version?: number) => void
   onOlder?: () => void; onNewer?: () => void; onLatest?: () => void; onHistory: () => void
+  mode: Mode
 }
 
 function IconButton({ label, children, ...props }: React.ComponentProps<typeof Button> & { label: string }) {
@@ -26,11 +28,11 @@ function IconButton({ label, children, ...props }: React.ComponentProps<typeof B
   )
 }
 
-export function TopBar({ session, current, position, total, oldVersion, onVersion, onOlder, onNewer, onLatest, onHistory }: Props) {
+export function TopBar({ session, current, position, total, oldVersion, onVersion, onOlder, onNewer, onLatest, onHistory, mode }: Props) {
   const [exporting, setExporting] = useState(false)
-  const exportPdf = async () => {
+  const exportFile = async (kind: 'pdf' | 'markdown') => {
     setExporting(true)
-    await downloadPdf(current!.id, oldVersion).catch(() => toast.error('Could not create the PDF. Check that the server is running.'))
+    await downloadFile(current!.id, oldVersion, kind, mode).catch(() => toast.error(`Could not download the ${kind === 'pdf' ? 'PDF' : 'markdown'}. Check that the server is running.`))
     setExporting(false)
   }
   const copyMarkdown = async () => {
@@ -67,9 +69,17 @@ export function TopBar({ session, current, position, total, oldVersion, onVersio
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          <IconButton label="Download PDF" disabled={exporting} onClick={exportPdf}>
-            {exporting ? <Loader2 className="animate-spin" /> : <Download />}
-          </IconButton>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="Download menu" disabled={exporting}>
+                {exporting ? <Loader2 className="animate-spin" /> : <Download />}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => void exportFile('pdf')}>Download PDF</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void exportFile('markdown')}>Download markdown</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon-sm" aria-label="Copy menu"><Copy /></Button>

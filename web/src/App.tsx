@@ -9,6 +9,7 @@ import { SessionsSidebar } from '@/components/SessionsSidebar'
 import { DocumentSkeleton, Message, NoSessions } from '@/components/States'
 import { TopBar } from '@/components/TopBar'
 import { useStored } from '@/lib/storage'
+import type { Mode } from '@/render/theme'
 import { useDashboard } from '@/lib/useDashboard'
 
 function useMediaQuery(query: string) {
@@ -29,6 +30,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useStored('sidebar', true)
   const [historyOpen, setHistoryOpen] = useStored('history', true)
   const [historyDrawer, setHistoryDrawer] = useState(false)
+  // the render's own colour mode; the rest of the site stays dark
+  const [mode, setMode] = useStored<Mode>('mode', 'dark')
   // an earlier version being viewed; it applies only to the render it was picked on
   const [picked, setPicked] = useState<{ renderId: string; version: number }>()
   const wide = useMediaQuery('(min-width: 1100px)')
@@ -91,6 +94,8 @@ export default function App() {
       sessionName={session.name}
       latestVersion={current?.version}
       oldVersion={oldVersion}
+      mode={mode}
+      onMode={() => setMode(mode === 'dark' ? 'light' : 'dark')}
     />
   ) : session ? (
     <Message title="No renders yet">This session has not rendered anything. New renders appear here.</Message>
@@ -118,6 +123,7 @@ export default function App() {
           onNewer={newer && (() => openRender(newer))}
           onLatest={latest && goLatest}
           onHistory={toggleHistory}
+          mode={mode}
         />
         {!connected && data && (
           <p role="alert" className="border-b border-primary bg-card px-4 py-2 text-sm text-red-text">

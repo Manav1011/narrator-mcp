@@ -2,9 +2,25 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* shadcn variables mapped to the approved palette. Dark only. */
+/* shadcn variables mapped to the approved palettes: light by default, dark under .dark */
 :root{
   --radius:0.5rem;
+  --background:#F7F7F7; --foreground:#151515;
+  --card:#FFFFFF; --card-foreground:#151515;
+  --popover:#FFFFFF; --popover-foreground:#151515;
+  --primary:#D73535; --primary-foreground:#FFFFFF;
+  --secondary:#EFEFEF; --secondary-foreground:#151515;
+  --muted:#EFEFEF; --muted-foreground:#5C5C5C;
+  --accent:#E6E6E6; --accent-foreground:#151515;
+  --destructive:#B92727; --destructive-foreground:#FFFFFF;
+  --border:#D9D9D9; --input:#D9D9D9; --ring:#D73535;
+  --faint:#888888; --red-text:#B52A2A;
+  --sidebar:#F0F0F0; --sidebar-foreground:#4A4A4A; --sidebar-primary:#D73535; --sidebar-primary-foreground:#FFFFFF;
+  --sidebar-accent:#E6E6E6; --sidebar-accent-foreground:#151515; --sidebar-border:#D9D9D9; --sidebar-ring:#D73535;
+  color-scheme:light;
+}
+/* dark is the original palette; the app adds this class to <html> */
+.dark{
   --background:#101010; --foreground:#F5F5F5;
   --card:#151515; --card-foreground:#F5F5F5;
   --popover:#1F1F1F; --popover-foreground:#F5F5F5;

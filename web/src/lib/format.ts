@@ -32,12 +32,14 @@ export async function copy(text: string, what: string) {
   }
 }
 
-export async function downloadPdf(renderId: string, version?: number) {
-  const res = await fetch(renderUrl(renderId, version, '/pdf'))
+export async function downloadFile(renderId: string, version: number | undefined, kind: 'pdf' | 'markdown', mode: 'light' | 'dark') {
+  // the PDF is printed in the mode on screen; markdown has no colours
+  const url = renderUrl(renderId, version, kind === 'pdf' ? '/pdf' : '/markdown') + (kind === 'pdf' ? `${version ? '&' : '?'}theme=${mode}` : '')
+  const res = await fetch(url)
   if (!res.ok) throw new Error(`Request failed (${res.status})`)
   const link = document.createElement('a')
   link.href = URL.createObjectURL(await res.blob())
-  link.download = res.headers.get('content-disposition')?.match(/filename="(.+?)"/)?.[1] ?? `${renderId}.pdf`
+  link.download = res.headers.get('content-disposition')?.match(/filename="(.+?)"/)?.[1] ?? `${renderId}.${kind === 'pdf' ? 'pdf' : 'md'}`
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 10_000)
 }

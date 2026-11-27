@@ -2,7 +2,7 @@ import embed from 'vega-embed'
 import { loader } from 'vega'
 import { expressionInterpreter } from 'vega-interpreter'
 import validateSchema from './vl-schema.gen.js'
-import { chartConfig } from './theme'
+import { chartConfig, type Mode } from './theme'
 
 type Obj = Record<string, any>
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -95,7 +95,7 @@ export function parseChart(source: string): Obj {
 
 const blocked = () => Promise.reject(new Error('Loading external resources is disabled.'))
 
-export async function renderChart(el: HTMLElement, source: string) {
+export async function renderChart(el: HTMLElement, source: string, mode: Mode) {
   const spec = parseChart(source)
   const single = 'mark' in spec || 'layer' in spec
   // lines also differ by dash pattern, so colour is not the only clue
@@ -127,7 +127,7 @@ export async function renderChart(el: HTMLElement, source: string) {
     expr: expressionInterpreter,
     loader: net,
     logger: log as any,
-    config: chartConfig as any,
+    config: chartConfig(mode) as any,
   })
   if (errors.length) throw new Error(errors.join('; '))
   return () => result.finalize()

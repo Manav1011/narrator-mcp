@@ -33,10 +33,13 @@ class Validator:
         return await page.evaluate("md => window.validate(md)", markdown)
 
     async def _print(self, page, target: tuple[str, int]) -> bytes:
-        render_id, version = target
-        await page.goto(f"{self.base_url}/print?id={render_id}&version={version}")
+        render_id, version, mode = target
+        await page.goto(f"{self.base_url}/print?id={render_id}&version={version}&theme={mode}")
         await page.wait_for_selector("body[data-ready]")
-        return await page.pdf(print_background=True, prefer_css_page_size=True)
+        # one page as tall as the document; Chromium caps a PDF page at 200 inches (19200 px)
+        # a few spare pixels so rounding never spills onto a second page
+        height = min(await page.evaluate("document.documentElement.scrollHeight") + 24, 19200)
+        return await page.pdf(print_background=True, width="794px", height=f"{height}px", prefer_css_page_size=False)
 
     async def _in_page(self, job, argument, timeout: float, **context_options):
         """Runs one job in a fresh, local-only page."""
@@ -73,9 +76,9 @@ class Validator:
     async def validate(self, markdown: str) -> list[dict]:
         return await self._in_page(self._check, markdown, TIMEOUT_SECONDS)
 
-    async def pdf(self, render_id: str, version: int) -> bytes:
+    async def pdf(self, render_id: str, version: int, mode: str) -> bytes:
         # viewport = A4 width at 96 dpi, so charts are laid out for the paper
-        return await self._in_page(self._print, (render_id, version), PDF_TIMEOUT_SECONDS,
+        return await self._in_page(self._print, (render_id, version, mode), PDF_TIMEOUT_SECONDS,
                                    viewport={"width": 794, "height": 1123})
 
     async def _discard(self):

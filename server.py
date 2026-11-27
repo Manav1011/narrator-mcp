@@ -313,14 +313,26 @@ async def api_render_pdf(request: Request):
     if not row:
         return JSONResponse({"error": "Unknown render"}, 404)
     try:
-        pdf = await validator.pdf(row["id"], row["version"])
+        mode = "light" if request.query_params.get("theme") == "light" else "dark"
+        pdf = await validator.pdf(row["id"], row["version"], mode)
     except ValidationUnavailable as e:
         return JSONResponse({"error": str(e)}, 503)
+    return Response(pdf, media_type="application/pdf", headers=attachment(row, "pdf"))
+
+
+@mcp.custom_route("/api/renders/{rid}/markdown", methods=["GET"])
+async def api_render_markdown(request: Request):
+    row = db.render(request.path_params["rid"], asked_version(request))
+    if not row:
+        return JSONResponse({"error": "Unknown render"}, 404)
+    return Response(row["markdown"], media_type="text/markdown; charset=utf-8", headers=attachment(row, "md"))
+
+
+def attachment(row: dict, ext: str) -> dict:
     slug = re.sub(r"[^a-z0-9]+", "-", row["title"].lower()).strip("-")[:60] or "render"
     if row["version"] != row["latest_version"]:
         slug += f"-v{row['version']}"
-    return Response(pdf, media_type="application/pdf",
-                    headers={"Content-Disposition": f'attachment; filename="{row["number"]:03d}-{slug}.pdf"'})
+    return {"Content-Disposition": f'attachment; filename="{row["number"]:03d}-{slug}.{ext}"'}
 
 
 @mcp.custom_route("/events", methods=["GET"])

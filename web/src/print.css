@@ -1,8 +1,9 @@
 /* zero-specificity reset standing in for the dashboard's base styles */
 :where(*){box-sizing:border-box;margin:0;padding:0}
-@page{size:A4;margin:12mm 0;background:#151515}
-@page :first{margin-top:0}
+/* one tall page: no page margins, or Chromium splits the document and leaves gaps */
+@page{margin:0}
 html{background:#151515;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+html:has(article.light){background:#FFFFFF}
 /* paper cannot scroll: fit everything to the page width and avoid splitting blocks */
 article.doc{max-width:none;border:0;border-radius:0}
 .doc .viz{overflow:visible;min-height:0}

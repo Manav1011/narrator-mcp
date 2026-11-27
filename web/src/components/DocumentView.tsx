@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { Moon, Sun } from 'lucide-react'
 import { getJson, renderUrl, type FullRender } from '@/lib/data'
 import { Article } from './Article'
+import type { Mode } from '@/render/theme'
 import { DocumentSkeleton, Message } from './States'
 
 // scroll position per render, kept while the page is open
@@ -11,9 +13,10 @@ type Props = {
   renderId: string; sessionId: string; sessionName: string
   latestVersion?: number // changes when the render is edited, so it is fetched again
   oldVersion?: number // set while the reader is looking at an earlier version
+  mode: Mode; onMode: () => void
 }
 
-export function DocumentView({ renderId, sessionId, sessionName, latestVersion, oldVersion }: Props) {
+export function DocumentView({ renderId, sessionId, sessionName, latestVersion, oldVersion, mode, onMode }: Props) {
   const [state, setState] = useState<{ doc?: FullRender; error?: 'missing' | 'failed' }>({})
   const [attempt, setAttempt] = useState(0)
   const scroller = useRef<HTMLDivElement>(null)
@@ -62,7 +65,14 @@ export function DocumentView({ renderId, sessionId, sessionName, latestVersion, 
       ) : !doc ? (
         <DocumentSkeleton />
       ) : (
-        <Article key={`${doc.id}:${doc.version}`} doc={doc} sessionName={sessionName} onLayout={restore} />
+        <>
+          <div className="sticky top-0 z-10 flex justify-end pb-2">
+            <Button variant="outline" size="icon-sm" aria-label={mode === 'dark' ? 'Render in light mode' : 'Render in dark mode'} title={mode === 'dark' ? 'Light render' : 'Dark render'} onClick={onMode}>
+              {mode === 'dark' ? <Sun /> : <Moon />}
+            </Button>
+          </div>
+          <Article key={`${doc.id}:${doc.version}`} doc={doc} sessionName={sessionName} mode={mode} onLayout={restore} />
+        </>
       )}
     </div>
   )

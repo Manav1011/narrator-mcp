@@ -40,6 +40,7 @@ article.doc{background:var(--surface);border:1px solid var(--line);border-radius
 .doc :is(.hljs-string,.hljs-number,.hljs-attr){color:var(--text-2)}
 .doc .hljs-comment{color:#8F8F8F;font-style:italic}
 .doc .hljs-title{color:#fff;font-weight:700}
+.doc.light .hljs-title{color:var(--text)}
 .doc .table-wrap{overflow-x:auto;margin:18px 0;border:1px solid var(--line);border-radius:10px}
 .doc table{border-collapse:collapse;width:100%;font-size:15px}
 .doc th,.doc td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
@@ -52,4 +53,7 @@ article.doc{background:var(--surface);border:1px solid var(--line);border-radius
 .doc :is(.important,.warning,.caution).callout{background:var(--tint)}
 .doc :is(.important,.warning,.caution).callout .label{color:var(--red-text)}
 .doc .caution.callout{border-left:4px solid var(--red)}
+/* light mode: same tokens, paper colours */
+.doc.light{--surface:#FFFFFF;--raised:#F4F4F4;--red:#D73535;--red-text:#B52A2A;--text:#151515;--text-2:#4A4A4A;--line:#D9D9D9;--tint:#FBEAEA}
+.doc.light .hljs-comment{color:#6F6F6F}
 @media(max-width:600px){.doc .band,.doc .band.foot,.doc .doc-main{padding-left:16px;padding-right:16px}.doc .doc-title{font-size:26px}}
