@@ -23,7 +23,7 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("AGENT_RENDERER_PORT", "8790"))
 BASE_URL = f"http://{HOST}:{PORT}"
 DIST = Path(__file__).parent / "web" / "dist"
-ALLOWED_HOSTS = [f"{HOST}:{PORT}", f"localhost:{PORT}"]
+ALLOWED_HOSTS = [f"{HOST}:{PORT}", f"localhost:{PORT}", f"100.97.175.46:{PORT}"]
 ALLOWED_ORIGINS = [f"http://{h}" for h in ALLOWED_HOSTS]
 MAX_MARKDOWN_BYTES = 200 * 1024
 CSP = (
@@ -270,15 +270,17 @@ send points in calls of at most 5, as you write them. A narration stays open: no
 ADD_STEPS_DESCRIPTION = """Add points to the END of a narration, in playing order. AT MOST 5 PER CALL (more saves nothing); a
 narration can have any number. Each call shows on the page at once: write a few, send them.
 NEVER CLOSES: add more at any time. If later asked to add or explain more, use the SAME narration
-(its n_ id; the user can copy it from the page), not a new one. First get_narration to see it. New points go last, so open them with a text point saying what you now cover.
+(its n_ id; the user can copy it from the page), not a new one. First get_narration to see it. New points go last, so open them with a markdown card saying what you now cover.
 
 Fields: say (required, max 600 characters). For code all of: file (ABSOLUTE path), lines ("52" or
 "40-78", any length), starts and ends (text copied exactly from the FIRST and the LAST line of the
 range; both are checked). Optional: side "old" for removed code, with old line numbers (needs base);
-chapter (max 80, only on the point that begins it). Without file it is a text card.
+chapter (max 80, only on the point that begins it). Without file it is a markdown card: markdown
+(required, max 20000 characters) is shown on screen with the same syntax as render (tables, lists,
+code, callouts, mermaid, vega-lite); say is only spoken, so keep it plain.
 
 GOOD NARRATIONS
-- First a text point: what this is and covers. Last: the takeaway. One idea per point.
+- First a markdown card: what this is and covers. Last: the takeaway. One idea per point.
 - THE RANGE IS WHAT GETS HIGHLIGHTED: ALL the code say talks about. For a function, route or class:
   first decorator to last body line, never only the signature; same for an if, loop or query. A route from decorator on line 64 to final return on 71 is "64-71", NOT "64-65" or
   "64-70". Read to the end of the block before choosing ends.
@@ -517,7 +519,7 @@ if __name__ == "__main__":
     print(f"Agent Renderer: {BASE_URL}   MCP: {BASE_URL}/mcp")
     mcp.run(
         transport="http",
-        host=HOST,
+        host="0.0.0.0",
         port=PORT,
         middleware=[Middleware(LocalOnly)],
         host_origin_protection=True,

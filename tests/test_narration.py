@@ -191,10 +191,12 @@ async def validation(client, sid, fx):
         ([{"say": "x", "file": main, "lines": "1", "starts": "def"}], "missing: ends"),
         ([{"say": "x", "file": main, "lines": "1-2", "starts": "def main", "ends": "return 0"}], "is not on line 2"),
         ([{"say": "x", "file": main, "lines": "1", "starts": "def", "ends": "  "}], "must not be blank"),
-        ([{"say": "text only", "ends": "x"}], "cannot have ends"),
-        ([{"say": "text only", "lines": "1"}], "cannot have lines"),
-        ([{"say": "   ", "chapter": "c"}], "must not be blank"),
-        ([{"say": "x" * 601}], "say"),
+        ([{"say": "text only", "markdown": "text only", "ends": "x"}], "cannot have ends"),
+        ([{"say": "text only", "markdown": "text only", "lines": "1"}], "cannot have lines"),
+        ([{"say": "   ", "markdown": "   ", "chapter": "c"}], "must not be blank"),
+        ([{"say": "x" * 601, "markdown": "x"}], "say"),
+        ([{"say": "text only"}], "needs markdown"),
+        ([{"say": "x", "markdown": "m", "file": main, "lines": "1", "starts": "def", "ends": "def"}], "only for a card without a file"),
         ([{"say": "x", "bogus": 1}], "bogus"),
         ([{"say": "x", "file": main, "lines": "1-300", "starts": "def", "ends": "def"}], "past the end"),
         ([{"say": "x", "file": main, "lines": "0", "starts": "def", "ends": "def"}], "start at 1"),
@@ -208,8 +210,8 @@ async def validation(client, sid, fx):
     ok(f"{len(cases)} validation errors each name the problem and the offending value")
 
     # stop at the first bad step: the good ones before it are kept, the rest are ignored
-    result = await bad([{"say": "Good start."}, {"say": "x", "file": main, "lines": "9-99", "starts": "def", "ends": "def"},
-                        {"say": "Never saved."}], "")
+    result = await bad([{"say": "Good start.", "markdown": "Good start."}, {"say": "x", "file": main, "lines": "9-99", "starts": "def", "ends": "def"},
+                        {"say": "Never saved.", "markdown": "Never saved."}], "")
     assert result["ok"] is False and len(result["accepted"]) == 1 and result["failed"]["index"] == 1, result
     state = await call(client, "get_narration", narration_id=nid)
     assert [s["say"] for s in state["steps"]] == ["Good start."], state
@@ -220,7 +222,7 @@ async def validation(client, sid, fx):
     assert "line(s) 3, 6" in result["errors"][0], result
     ok("starts that is on another line names the lines where it is found")
 
-    unknown = await call(client, "add_steps", narration_id="n_missing", steps=[{"say": "x"}])
+    unknown = await call(client, "add_steps", narration_id="n_missing", steps=[{"say": "x", "markdown": "x"}])
     assert unknown["ok"] is False and "Unknown narration_id" in unknown["errors"][0], unknown
     count = await call(client, "add_steps", narration_id=nid, steps=[])
     assert count["ok"] is False and "at least 1" in count["errors"][0], count
@@ -239,7 +241,7 @@ async def feature_and_snapshot(client, sid, fx):
     assert started["ok"] and started["url"] == f"{BASE}/s/{sid}/n/{started['narration_id']}", started
     nid = started["narration_id"]
     result = await call(client, "add_steps", narration_id=nid, steps=[
-        {"say": "Intro: the app starts here.", "chapter": "Start"},
+        {"say": "Intro: the app starts here.", "markdown": "Intro: the app starts here.", "chapter": "Start"},
         {"say": "Open db.py first.", "file": main, "lines": "1-2", "starts": "def main", "ends": "print('hello')", "chapter": "Main"},
         {"say": "Then the return value.", "file": main, "lines": "3", "starts": "return 0", "ends": "return 0"},
     ])
@@ -265,9 +267,9 @@ async def finish_rules(client, nid, fx):
     nothing = await call(client, "add_steps", narration_id=empty, steps=[])
     assert nothing["ok"] is False and "at least 1" in nothing["errors"][0], nothing
     assert "finish_narration" not in [t.name for t in await client.list_tools()]
-    first = await call(client, "add_steps", narration_id=empty, steps=[{"say": "Added later."}])
+    first = await call(client, "add_steps", narration_id=empty, steps=[{"say": "Added later.", "markdown": "Added later."}])
     assert first["ok"] and first["step_count"] == 1 and first["url"].endswith(f"/n/{empty}"), first
-    again = await call(client, "add_steps", narration_id=empty, steps=[{"say": "And later again."}])
+    again = await call(client, "add_steps", narration_id=empty, steps=[{"say": "And later again.", "markdown": "And later again."}])
     assert again["ok"] and again["step_count"] == 2, again
     assert "status" not in await call(client, "get_narration", narration_id=empty)
     assert "status" not in get(f"/api/narrations/{empty}")
@@ -275,7 +277,7 @@ async def finish_rules(client, nid, fx):
     con.execute("UPDATE narrations SET status='finished' WHERE id=?", (empty,))
     con.commit()
     con.close()
-    assert (await call(client, "add_steps", narration_id=empty, steps=[{"say": "Reopened."}]))["step_count"] == 3
+    assert (await call(client, "add_steps", narration_id=empty, steps=[{"say": "Reopened.", "markdown": "Reopened."}]))["step_count"] == 3
     ok("a narration never closes: points can be added to it at any time")
 
 
@@ -412,9 +414,9 @@ async def robustness(client, sid, fx):
     main = str(repo / "app" / "main.py")
     nul = (await call(client, "start_narration", session_id=sid, title="NUL", root=str(repo)))["narration_id"]
     result = await call(client, "add_steps", narration_id=nul, steps=[
-        {"say": "Kept before the bad one."},
+        {"say": "Kept before the bad one.", "markdown": "Kept before the bad one."},
         {"say": "x", "file": main + "\0.py", "lines": "1", "starts": "def", "ends": "def"},
-        {"say": "Never saved."},
+        {"say": "Never saved.", "markdown": "Never saved."},
     ])
     assert result["ok"] is False and len(result["accepted"]) == 1 and result["failed"]["index"] == 1, result
     assert "NUL" in result["errors"][0], result
@@ -454,16 +456,16 @@ async def robustness(client, sid, fx):
 
 async def many_steps(client, sid, fx):
     nid = (await call(client, "start_narration", session_id=sid, title="Long one", root=str(fx["repo"])))["narration_id"]
-    many = [{"say": f"Long point {n}."} for n in range(19)]
+    many = [{"say": f"Long point {n}.", "markdown": f"Long point {n}."} for n in range(19)]
     too_many = await call(client, "add_steps", narration_id=nid, steps=many)
     assert too_many["ok"] is False and too_many["accepted"] == [], too_many
     assert "at most 5" in too_many["errors"][0] and nid in too_many["errors"][0], too_many
     assert get(f"/api/narrations/{nid}")["steps"] == []
     ok("more than 5 points in one call saves nothing and says to send them in batches")
     for n in range(0, 250, 5):
-        more = await call(client, "add_steps", narration_id=nid, steps=[{"say": f"Long point {k}."} for k in range(n, n + 5)])
+        more = await call(client, "add_steps", narration_id=nid, steps=[{"say": f"Long point {k}.", "markdown": f"Long point {k}."} for k in range(n, n + 5)])
         assert more["ok"] and more["step_count"] == n + 5, more
-    half = await call(client, "add_steps", narration_id=nid, steps=[{"say": "Good."}, {"say": " "}, {"say": "Later."}])
+    half = await call(client, "add_steps", narration_id=nid, steps=[{"say": "Good.", "markdown": "Good."}, {"say": " ", "markdown": " "}, {"say": "Later.", "markdown": "Later."}])
     assert half["ok"] is False and half["step_count"] == 251 and half["failed"]["index"] == 1, half
     assert nid in half["next"] and "do NOT start a new narration" in half["next"], half
     assert half["not_saved"] == [{"index": 1, "say": " "}, {"index": 2, "say": "Later."}], half
@@ -474,7 +476,7 @@ async def many_steps(client, sid, fx):
     assert get(f"/api/narrations/{nid}?since={before['rev']}")["steps"] == []
     await wait_until(lambda: all(s["audio"] == "ready" for s in get(f"/api/narrations/{nid}")["steps"]), timeout=240)
     mark = get(f"/api/narrations/{nid}")["rev"]
-    await call(client, "add_steps", narration_id=nid, steps=[{"say": "One more."}])
+    await call(client, "add_steps", narration_id=nid, steps=[{"say": "One more.", "markdown": "One more."}])
     changed = get(f"/api/narrations/{nid}?since={mark}")
     assert [s["say"] for s in changed["steps"]] == ["One more."] and changed["rev"] > mark, changed
     assert len(get(f"/api/narrations/{nid}?since=junk")["steps"]) == 252
@@ -540,14 +542,14 @@ async def ui_setup(client, sid, fx):
     big = str(repo / "app" / "big.py")
     walk = (await call(client, "start_narration", session_id=sid, title="UI walk", root=str(repo)))["narration_id"]
     result = await call(client, "add_steps", narration_id=walk, steps=[
-        {"say": "Intro for the walk.", "chapter": "Start"},
+        {"say": "Intro for the walk.", "markdown": "Intro for the walk.", "chapter": "Start"},
         {"say": "The main function.", "file": main, "lines": "1-2", "starts": "def main", "ends": "print('hello')", "chapter": "Main"},
         {"say": "It returns zero.", "file": main, "lines": "3", "starts": "return 0", "ends": "return 0"},
         {"say": "Far down the file.", "file": big, "lines": "150", "starts": "TARGET", "ends": "TARGET", "chapter": "Deep"},
     ])
     assert result["ok"], result
     live = (await call(client, "start_narration", session_id=sid, title="Still being made", root=str(repo)))["narration_id"]
-    await call(client, "add_steps", narration_id=live, steps=[{"say": "The first point."}])
+    await call(client, "add_steps", narration_id=live, steps=[{"say": "The first point.", "markdown": "The first point."}])
     return walk, live
 
 
@@ -572,7 +574,7 @@ async def ui_checks(sid, walk, changes, live, client, walk_root):
         ok("the sidebar lists narrations under the session and opens the player")
 
         await expect(count).to_have_text("1 of 4")
-        await expect(page.locator(".narr-card")).to_contain_text("Intro for the walk.")
+        await expect(page.locator(".narr-doc")).to_contain_text("Intro for the walk.")
         await expect(page.get_by_text("4 points ·")).to_be_visible()
         await expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
         await page.wait_for_timeout(2500)  # longer than a clip: it must not start or advance by itself
@@ -712,7 +714,7 @@ async def ui_checks(sid, walk, changes, live, client, walk_root):
         await expect(page.get_by_role("heading", name="A doc")).to_be_visible()
         story = await call(client, "start_narration", session_id=follow, title="A story", root=walk_root)
         await expect(page).to_have_url(f"{BASE}/s/{follow}/n/{story['narration_id']}")
-        await call(client, "add_steps", narration_id=story["narration_id"], steps=[{"say": "Only point."}])
+        await call(client, "add_steps", narration_id=story["narration_id"], steps=[{"say": "Only point.", "markdown": "Only point."}])
         second = await call(client, "render", session_id=follow, title="Later doc", markdown="More.")
         await expect(page).to_have_url(f"{BASE}/s/{follow}/r/{second['render_id']}")
         assert [first["number"], story["number"], second["number"]] == [1, 2, 3], (first, story, second)
@@ -777,14 +779,14 @@ async def ui_checks(sid, walk, changes, live, client, walk_root):
         end_card = page.locator(".narr-end")
         await expect(end_card).to_contain_text("Points added later appear here.", timeout=20000)
         await expect(page.get_by_text("still being created")).to_have_count(0)
-        await call(client, "add_steps", narration_id=live, steps=[{"say": "The second point."}])
+        await call(client, "add_steps", narration_id=live, steps=[{"say": "The second point.", "markdown": "The second point."}])
         await expect(count).to_have_text("2 of 2", timeout=30000)
         await expect(page.get_by_role("button", name="Pause")).to_be_visible()
         ok("points added soon after the end play on by themselves")
 
         await expect(end_card).to_be_visible(timeout=20000)
         await page.evaluate("(() => { const now = Date.now; Date.now = () => now() + 180000 })()")  # three minutes pass
-        await call(client, "add_steps", narration_id=live, steps=[{"say": "Much later."}, {"say": "And more."}])
+        await call(client, "add_steps", narration_id=live, steps=[{"say": "Much later.", "markdown": "Much later."}, {"say": "And more.", "markdown": "And more."}])
         resume = end_card.get_by_role("button", name="Continue with 2 new points")
         await expect(resume).to_be_visible(timeout=20000)
         await page.wait_for_timeout(2500)
@@ -816,7 +818,7 @@ async def ui_checks(sid, walk, changes, live, client, walk_root):
             await page.get_by_role("button", name="Pause").click()
             await page.screenshot(path=f"{SHOTS}/caption-dark.png")
             await page.get_by_role("button", name="Far down the file.").click()
-            await page.get_by_role("button", name="Narration in light mode").click()
+            await page.get_by_role("button", name="Light mode").click()
             await page.wait_for_timeout(300)
             await page.screenshot(path=f"{SHOTS}/narration-light.png")
             await page.goto(BASE + f"/s/{sid}/n/{changes}")

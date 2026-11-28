@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { splitWords, wordAt, wordSpans, type Pause } from '@/lib/captions'
 import { audioUrl, type NarrationStep } from '@/lib/narration'
 import { cn } from '@/lib/utils'
@@ -42,8 +42,21 @@ export function NarrationCaption({ narrationId, step, clock }: { narrationId: st
     follow()
     return () => cancelAnimationFrame(frame)
   }, [spans, clock])
+  // a long caption scrolls inside its box (never the page) to keep the spoken word in view
+  const text = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    const box = text.current?.parentElement
+    if (!box) return
+    const word = text.current!.querySelector('.is-now')?.getBoundingClientRect()
+    if (!word) {
+      if (current < 0) box.scrollTop = 0
+      return
+    }
+    const frame = box.getBoundingClientRect()
+    if (word.top < frame.top || word.bottom > frame.bottom) box.scrollTop += word.top - frame.top - 3
+  }, [current])
   return (
-    <p className="narr-words">
+    <p className="narr-words" ref={text}>
       {words.map((w, i) => (
         <span key={i}>
           <span className={cn('narr-word', i === current && 'is-now')}>{w.text}</span>{' '}

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Captions, CaptionsOff, Check, Moon, Play, Pause, RotateCcw, SkipBack, SkipForward, Sun, Volume2, VolumeX } from 'lucide-react'
+import { Captions, CaptionsOff, Check, Play, Pause, RotateCcw, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { NarrationCaption } from '@/components/NarrationCaption'
+import { NarrationCard } from '@/components/NarrationCard'
 import { NarrationCode } from '@/components/NarrationCode'
 import { pad } from '@/lib/format'
 import { load, save } from '@/lib/storage'
@@ -24,13 +25,13 @@ const isTyping = (target: EventTarget | null) =>
 type Props = {
   narrationId: string; sessionId: string; sessionName: string
   tick: number // bumped on every live event, so the narration is fetched again
-  mode: Mode; onMode: () => void
+  mode: Mode
   pointsSlot: HTMLElement | null // where the point list is drawn: the dashboard's right column
   onStart: () => void
 }
 
 /** The player for one narration, shown where a document would be. Audio is one element; the page follows its state. */
-export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mode, onMode, pointsSlot, onStart }: Props) {
+export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mode, pointsSlot, onStart }: Props) {
   const [view, setView] = useState<View>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [started, setStarted] = useState(false) // the reader has played or picked a point; until then point 1 is shown, paused
@@ -298,12 +299,13 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
     )
   } else if (!step) {
     body = <div className="narr-center"><p className="narr-muted">Waiting for the first point.</p></div>
+  } else if (fileId === null && step.markdown !== null) {
+    // keyed by step, so each card starts at the top
+    body = <NarrationCard key={step.id} markdown={step.markdown} mode={mode} />
   } else if (fileId === null) {
     body = (
       <div className="narr-center">
-        <div className="narr-card">
-          <div className="narr-card-text">{words}</div>
-        </div>
+        <div className="narr-card"><div className="narr-card-text">{words}</div></div>
       </div>
     )
   } else if (!file) {
@@ -364,11 +366,6 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
         <div className="narr-band">
           <span>NARRATION{detail && ` / ${pad(detail.number)}`}</span>
           <small>{names[idx] || sessionName}</small>
-          <button type="button" className="narr-mode" onClick={onMode}
-            aria-label={mode === 'dark' ? 'Narration in light mode' : 'Narration in dark mode'}
-            title={mode === 'dark' ? 'Light' : 'Dark'}>
-            {mode === 'dark' ? <Sun /> : <Moon />}
-          </button>
         </div>
         <div className="narr-main">{body}</div>
       {steps.length > 0 && (

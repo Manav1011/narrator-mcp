@@ -5,7 +5,7 @@ export type NarrationSummary = {
   step_count: number
 }
 export type NarrationStep = {
-  id: string; say: string; chapter: string | null; side: 'new' | 'old' | null; file_id: number | null
+  id: string; say: string; markdown: string | null; chapter: string | null; side: 'new' | 'old' | null; file_id: number | null
   start: number | null; end: number | null; audio: 'pending' | 'ready' | 'failed'; duration: number | null
   position: number; rev: number
 }

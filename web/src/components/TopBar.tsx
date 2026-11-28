@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Copy, Download, History, Loader2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Copy, Download, History, Loader2, Moon, Sun } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -15,7 +15,7 @@ type Props = {
   session?: Session; current?: Summary; position: number; total: number
   oldVersion?: number; onVersion: (version?: number) => void
   onOlder?: () => void; onNewer?: () => void; onLatest?: () => void; onHistory: () => void
-  mode: Mode
+  mode: Mode; onMode: () => void
 }
 
 function IconButton({ label, children, ...props }: React.ComponentProps<typeof Button> & { label: string }) {
@@ -29,7 +29,7 @@ function IconButton({ label, children, ...props }: React.ComponentProps<typeof B
   )
 }
 
-export function TopBar({ session, current, position, total, oldVersion, onVersion, onOlder, onNewer, onLatest, onHistory, mode }: Props) {
+export function TopBar({ session, current, position, total, oldVersion, onVersion, onOlder, onNewer, onLatest, onHistory, mode, onMode }: Props) {
   const [exporting, setExporting] = useState(false)
   const exportFile = async (kind: 'pdf' | 'markdown') => {
     setExporting(true)
@@ -96,6 +96,7 @@ export function TopBar({ session, current, position, total, oldVersion, onVersio
           </DropdownMenu>
         </div>
       )}
+      <IconButton label={mode === 'dark' ? 'Light mode' : 'Dark mode'} onClick={onMode}>{mode === 'dark' ? <Sun /> : <Moon />}</IconButton>
       <IconButton label="Show or hide history  H" onClick={onHistory}><History /></IconButton>
     </header>
   )

@@ -35,6 +35,9 @@ class Step(BaseModel):
     say: str = Field(
         max_length=600, description="Spoken by text-to-speech: plain words only, no identifiers, paths or symbols"
     )
+    markdown: str | None = Field(
+        None, max_length=20000, description="Markdown card only: shown on screen, same syntax as render"
+    )
     file: str | None = None
     lines: str | None = Field(
         None, description="The WHOLE block that say talks about, first line to last line, e.g. 64-71. Any length."
@@ -44,7 +47,7 @@ class Step(BaseModel):
     side: Literal["new", "old"] | None = None  # None means "new"
     chapter: str | None = Field(None, max_length=80)
 
-    @field_validator("say", "starts", "ends")
+    @field_validator("say", "markdown", "starts", "ends")
     @classmethod
     def not_blank(cls, value):
         if value is not None and not value.strip():
@@ -291,6 +294,7 @@ class Narrator:
         self.requeue(nid)
         steps = [
             {"id": s["id"], "position": s["position"], "rev": s["rev"], "say": s["say"], "chapter": s["chapter"],
+             "markdown": s["markdown"],
              "side": s["side"], "file_id": s["file_id"], "start": s["start"], "end": s["end"], "audio": s["audio"],
              "duration": s["duration"]}
             for s in self.db.changed_narration_steps(nid, since)
@@ -350,12 +354,16 @@ class Narrator:
             step = Step.model_validate(raw)
         except ValidationError as error:
             raise StepError(_model_message(error)) from None
-        common = {"say": step.say, "chapter": step.chapter}
+        common = {"say": step.say, "chapter": step.chapter, "markdown": step.markdown}
         if step.file is None:
+            if step.markdown is None:
+                raise StepError("A markdown card (no file) needs markdown: the text shown on screen.")
             extra = [name for name in ("lines", "starts", "ends", "side") if getattr(step, name) is not None]
             if extra:
-                raise StepError(f"A text-only step (no file) cannot have {', '.join(extra)}: {extra[0]}={getattr(step, extra[0])!r}.")
+                raise StepError(f"A markdown card (no file) cannot have {', '.join(extra)}: {extra[0]}={getattr(step, extra[0])!r}.")
             return {**common, "path": None, "start": None, "end": None, "side": None}, None
+        if step.markdown is not None:
+            raise StepError("markdown is only for a card without a file; a code step shows its own code.")
         missing = [name for name in ("lines", "starts", "ends") if getattr(step, name) is None]
         if missing:
             raise StepError(f"A step with file {step.file!r} needs lines, starts and ends; missing: {', '.join(missing)}.")

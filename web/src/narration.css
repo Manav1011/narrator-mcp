@@ -19,11 +19,16 @@
 .narr-tick{width:14px;flex-shrink:0;color:var(--muted-foreground);display:inline-flex;padding-top:2px}
 .narr-tick svg{width:12px;height:12px}
 .narr-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}
-.narr-center{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:32px 20px;text-align:center}
+.narr-center{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:14px;padding:32px 20px;text-align:center}
 .narr-end{max-width:560px;margin:auto}
 .narr-h2{font-size:22px;font-weight:700;margin:0}
 .narr-muted{color:var(--muted-foreground);margin:0;font-size:14px}
 .narr-files{list-style:none;margin:6px 0 0;padding:0;font-family:var(--font-mono);font-size:13px}
+/* a markdown card: the document's own styles, without its frame (the player already has one) */
+.narr-doc{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;background:var(--card);outline-offset:-2px}
+.narr-doc article.doc{background:none;border:0;border-radius:0;overflow:visible}
+.narr-doc .doc-main{padding-top:28px}
+.narr-doc .body>:first-child{margin-top:0}
 .narr-card{max-width:680px;border:1px solid var(--border);background:var(--card);border-radius:var(--radius);padding:28px 32px}
 .narr-card-text{font-size:22px;line-height:1.5;margin:0}
 .narr-stage{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
@@ -50,9 +55,10 @@
 .narr-code .hljs-comment{color:var(--faint);font-style:italic}
 .narr-code .hljs-title{font-weight:700}
 .narr-back{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);box-shadow:0 4px 14px rgba(0,0,0,.25)}
-.narr-foot{border-top:1px solid var(--border);background:var(--card);padding:8px 14px 10px;display:flex;flex-direction:column;gap:6px}
+.narr-foot{flex-shrink:0;border-top:1px solid var(--border);background:var(--card);padding:8px 14px 10px;display:flex;flex-direction:column;gap:6px}
 .narr-status{display:flex;align-items:center;gap:10px;min-height:18px;margin:0;font-size:13px;color:var(--muted-foreground)}
-.narr-caption{font-size:17px;line-height:1.45}
+/* at most four lines, so a long caption cannot squeeze the card or code away */
+.narr-caption{font-size:17px;line-height:1.45;max-height:calc(5.8em + 6px);overflow-y:auto;padding:3px}
 .narr-words{margin:0}
 .narr-word{border-radius:4px}
 .narr-word.is-now{background:var(--primary);color:#fff;box-shadow:0 0 0 2px var(--primary)}
@@ -71,6 +77,10 @@
 @media (max-width: 760px){
   .narr-root{padding:6px}
   .narr-card-text{font-size:18px}
+  /* two tidy rows: time and position, then the buttons (the empty ::after is the line break) */
+  .narr-controls{justify-content:center}
+  .narr-time,.narr-count{order:-2}
+  .narr-controls::after{content:"";flex-basis:100%;order:-1}
 }
 @media (prefers-reduced-motion: reduce){
   .narr-fade{animation:none}
