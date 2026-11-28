@@ -45,7 +45,7 @@ export function DocumentView({ renderId, sessionId, sessionName, latestVersion, 
   return (
     <div
       ref={scroller}
-      className="h-full overflow-y-auto px-3 py-5 sm:px-6"
+      className="h-full overflow-y-auto px-2 py-2 sm:px-3"
       tabIndex={0}
       onWheel={userScrolled}
       onTouchStart={userScrolled}

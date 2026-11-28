@@ -84,10 +84,10 @@ export default function App() {
   )
   const panel = !narrating ? history : (
     <>
-      <div className="flex gap-1 border-b p-2" role="group" aria-label="Side panel">
+      <div className="flex gap-1 border-b p-1" role="group" aria-label="Side panel">
         {(['points', 'history'] as const).map((tab) => (
           <Button key={tab} size="sm" variant={panelTab === tab ? 'secondary' : 'ghost'} aria-pressed={panelTab === tab}
-            className="flex-1 capitalize" onClick={() => setPanelTab(tab)}>
+            className="h-7 flex-1 text-xs capitalize" onClick={() => setPanelTab(tab)}>
             {tab}
           </Button>
         ))}
@@ -136,7 +136,7 @@ export default function App() {
     <SidebarProvider
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
-      style={{ '--sidebar-width': '260px' } as React.CSSProperties}
+      style={{ '--sidebar-width': '212px' } as React.CSSProperties}
       className="h-svh min-h-0 overflow-hidden"
     >
       <SessionsSidebar dash={dash} onSearch={() => setSearching(true)} />
@@ -180,8 +180,8 @@ export default function App() {
             )}
           </div>
           {wide && historyOpen && (
-            <aside className="flex w-[280px] shrink-0 flex-col border-l" aria-label={narrating ? 'Points and history' : 'History'}>
-              {!narrating && <h2 className="border-b px-4 py-3 text-xs font-bold text-muted-foreground">HISTORY</h2>}
+            <aside className="flex w-[216px] shrink-0 flex-col border-l" aria-label={narrating ? 'Points and history' : 'History'}>
+              {!narrating && <h2 className="border-b px-3 py-2 text-[11px] font-bold text-muted-foreground">HISTORY</h2>}
               {panel}
             </aside>
           )}

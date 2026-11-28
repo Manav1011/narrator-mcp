@@ -42,14 +42,14 @@ export function TopBar({ session, current, position, total, oldVersion, onVersio
     copy(full.markdown, 'Markdown')
   }
   return (
-    <header className="flex min-h-13 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2">
+    <header className="flex min-h-10 flex-wrap items-center gap-x-2 border-b px-2 py-1">
       <SidebarTrigger aria-label="Show or hide sessions" />
-      <div className="min-w-40 flex-1">
-        <div className="truncate text-sm">
+      <div className="flex min-w-40 flex-1 items-center gap-2">
+        <div className="min-w-0 truncate text-[13px]">
           {session && <span className="text-muted-foreground">{session.name}{current && ' / '}</span>}
           {current && <span className="text-foreground">#{pad(current.number)} {current.title}</span>}
         </div>
-        {session && <CopyId id={session.id} label="Session ID" className="-ml-1" />}
+        {session && <CopyId id={session.id} label="Session ID" className="hidden shrink-0 text-[11px] lg:block" />}
       </div>
       {current && (
         <div className="order-last flex w-full items-center gap-1 sm:order-none sm:w-auto">

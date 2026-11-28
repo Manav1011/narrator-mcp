@@ -370,12 +370,6 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
         <div className="narr-main">{body}</div>
       {steps.length > 0 && (
         <footer className="narr-foot">
-          <div className="narr-status">
-            <span role="status">{statusText}</span>
-            {resumeAt !== null && (
-              <Button variant="outline" size="sm" onClick={() => begin(resumeAt)}>Resume from point {resumeAt + 1}</Button>
-            )}
-          </div>
           {captions && <div className="narr-caption">{words}</div>}
           <input
             type="range"
@@ -393,10 +387,16 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
           <div className="narr-controls">
             <span className="narr-time">{formatTime(time)} / {formatTime(length)}</span>
             <span className="narr-count" aria-live="off">{idx + 1} of {steps.length}</span>
+            <div className="narr-status">
+              <span role="status">{statusText}</span>
+              {resumeAt !== null && (
+                <Button variant="outline" size="sm" onClick={() => begin(resumeAt)}>Resume from point {resumeAt + 1}</Button>
+              )}
+            </div>
             <Button variant="ghost" size="icon-sm" aria-label="Previous" disabled={idx === 0} onClick={() => go(idx - 1)}>
               <SkipBack />
             </Button>
-            <Button size="icon" aria-label={ended ? 'Replay' : playing ? 'Pause' : 'Play'} onClick={togglePlay}
+            <Button size="icon-sm" aria-label={ended ? 'Replay' : playing ? 'Pause' : 'Play'} onClick={togglePlay}
               disabled={audioState === 'failed' && !ended}>
               {ended ? <RotateCcw /> : playing ? <Pause /> : <Play />}
             </Button>

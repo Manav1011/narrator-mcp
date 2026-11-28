@@ -1,18 +1,18 @@
 /* Narration player. Colours come from the theme tokens in theme.css, so light and dark both work. */
-.narr-root{height:100%;min-height:0;display:flex;padding:12px}
+.narr-root{height:100%;min-height:0;display:flex;padding:6px}
 /* the same framed card and red band as a document */
-.narr-frame{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--border);border-radius:16px;background:var(--background);color:var(--foreground)}
-.narr-band{display:flex;align-items:center;gap:14px;padding:10px 18px;background:var(--primary);color:#fff;font-weight:700}
-.narr-band small{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400}
+.narr-frame{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--border);border-radius:10px;background:var(--background);color:var(--foreground)}
+.narr-band{display:flex;align-items:center;gap:12px;padding:4px 12px;background:var(--primary);color:#fff;font-size:12px;font-weight:700}
+.narr-band small{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:400}
 .narr-mode{flex-shrink:0;display:inline-flex;background:none;border:0;color:#fff;padding:4px;border-radius:6px}
 .narr-mode:hover{background:rgba(255,255,255,.18)}
 .narr-mode svg{width:16px;height:16px}
-.narr-list{flex:1;min-height:0;overflow:auto;padding:10px 0}
-.narr-list section + section{margin-top:10px}
+.narr-list{flex:1;min-height:0;overflow:auto;padding:6px 0}
+.narr-list section + section{margin-top:6px}
 .narr-list ol{list-style:none;margin:0;padding:0}
 .narr-list-empty{padding:4px 14px}
-.narr-chapter-name{font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--muted-foreground);padding:4px 14px}
-.narr-point{display:flex;gap:8px;align-items:flex-start;width:100%;text-align:left;background:none;border:0;border-left:2px solid transparent;padding:6px 12px 6px 10px;font-size:13px;color:var(--muted-foreground);cursor:pointer}
+.narr-chapter-name{font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--muted-foreground);padding:2px 10px}
+.narr-point{display:flex;gap:4px;align-items:flex-start;width:100%;text-align:left;background:none;border:0;border-left:2px solid transparent;padding:4px 8px 4px 4px;font-size:12px;line-height:1.35;color:var(--muted-foreground);cursor:pointer}
 .narr-point:hover{background:var(--sidebar-accent);color:var(--foreground)}
 .narr-point.is-done{color:var(--foreground)}
 .narr-point.is-current{border-left-color:var(--primary);color:var(--foreground);background:var(--sidebar-accent)}
@@ -25,14 +25,16 @@
 .narr-muted{color:var(--muted-foreground);margin:0;font-size:14px}
 .narr-files{list-style:none;margin:6px 0 0;padding:0;font-family:var(--font-mono);font-size:13px}
 /* a markdown card: the document's own styles, without its frame (the player already has one) */
-.narr-doc{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;background:var(--card);outline-offset:-2px}
-.narr-doc article.doc{background:none;border:0;border-radius:0;overflow:visible}
-.narr-doc .doc-main{padding-top:28px}
+.narr-doc{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;background:var(--card);outline-offset:-2px;container-type:inline-size}
+.narr-doc article.doc{width:min(900px,100cqw);max-width:none;background:none;border:0;border-radius:0;overflow:visible}
+.narr-doc .doc-main{padding-top:28px;padding-bottom:64px}
+.narr-zoom{position:absolute;right:14px;bottom:8px;z-index:5;display:flex;align-items:center;gap:2px;padding:2px;background:var(--popover);border:1px solid var(--border);border-radius:var(--radius);box-shadow:0 4px 14px rgba(0,0,0,.18)}
 .narr-doc .body>:first-child{margin-top:0}
 .narr-card{max-width:680px;border:1px solid var(--border);background:var(--card);border-radius:var(--radius);padding:28px 32px}
 .narr-card-text{font-size:22px;line-height:1.5;margin:0}
 .narr-stage{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
-.narr-where{display:flex;gap:12px;align-items:baseline;padding:8px 14px;border-bottom:1px solid var(--border);font-size:14px}
+.narr-where{display:flex;gap:10px;align-items:baseline;padding:3px 12px;border-bottom:1px solid var(--border);font-size:12px}
+.narr-where .narr-muted{font-size:12px}
 .narr-file-name{font-family:var(--font-mono);font-weight:700}
 .narr-file{flex:1;min-height:0;display:flex}
 .narr-fade{animation:narr-fade .25s ease-out}
@@ -55,31 +57,38 @@
 .narr-code .hljs-comment{color:var(--faint);font-style:italic}
 .narr-code .hljs-title{font-weight:700}
 .narr-back{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);box-shadow:0 4px 14px rgba(0,0,0,.25)}
-.narr-foot{flex-shrink:0;border-top:1px solid var(--border);background:var(--card);padding:8px 14px 10px;display:flex;flex-direction:column;gap:6px}
-.narr-status{display:flex;align-items:center;gap:10px;min-height:18px;margin:0;font-size:13px;color:var(--muted-foreground)}
-/* at most four lines, so a long caption cannot squeeze the card or code away */
-.narr-caption{font-size:17px;line-height:1.45;max-height:calc(5.8em + 6px);overflow-y:auto;padding:3px}
+.narr-foot{flex-shrink:0;border-top:1px solid var(--border);background:var(--card);padding:3px 10px 4px;display:flex;flex-direction:column;gap:1px}
+.narr-status{display:flex;align-items:center;gap:8px;min-width:0;margin:0 auto 0 6px;font-size:12px;color:var(--muted-foreground)}
+/* at most two lines, so a long caption cannot squeeze the card or code away */
+.narr-caption{font-size:14px;line-height:1.4;max-height:calc(2.8em + 4px);overflow-y:auto;padding:2px 3px}
 .narr-words{margin:0}
 .narr-word{border-radius:4px}
 .narr-word.is-now{background:var(--primary);color:#fff;box-shadow:0 0 0 2px var(--primary)}
 /* one bar for the current point: the native range input, so click, drag and arrow keys all work */
-.narr-progress{appearance:none;width:100%;height:16px;margin:0;background:transparent;cursor:pointer}
+.narr-progress{appearance:none;width:100%;height:12px;margin:0;background:transparent;cursor:pointer}
 .narr-progress:disabled{cursor:default;opacity:.5}
-.narr-progress::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(to right,var(--primary) var(--done),var(--border) var(--done))}
-.narr-progress::-webkit-slider-thumb{appearance:none;width:14px;height:14px;margin-top:-4px;border:0;border-radius:50%;background:var(--primary)}
+.narr-progress::-webkit-slider-runnable-track{height:4px;border-radius:3px;background:linear-gradient(to right,var(--primary) var(--done),var(--border) var(--done))}
+.narr-progress::-webkit-slider-thumb{appearance:none;width:12px;height:12px;margin-top:-4px;border:0;border-radius:50%;background:var(--primary)}
 .narr-progress::-moz-range-track{height:6px;border-radius:3px;background:var(--border)}
 .narr-progress::-moz-range-progress{height:6px;border-radius:3px;background:var(--primary)}
 .narr-progress::-moz-range-thumb{width:14px;height:14px;border:0;border-radius:50%;background:var(--primary)}
-.narr-time{font-size:13px;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
-.narr-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.narr-count{font-size:13px;color:var(--muted-foreground);margin-right:auto;font-variant-numeric:tabular-nums}
-.narr-speed{background:var(--secondary);color:var(--foreground);border:1px solid var(--border);border-radius:var(--radius-sm);padding:4px 6px;font-size:13px}
+.narr-time{font-size:12px;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
+.narr-controls{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.narr-count{font-size:12px;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
+.narr-speed{background:var(--secondary);color:var(--foreground);border:1px solid var(--border);border-radius:var(--radius-sm);padding:2px 4px;font-size:12px}
+/* compact player buttons on desktop; phones keep the larger touch size */
+@media (min-width: 761px){
+  .narr-controls button{height:26px;min-width:26px}
+  .narr-controls button[data-size=icon-sm]{width:26px}
+  .narr-zoom button{height:26px}
+}
 @media (max-width: 760px){
-  .narr-root{padding:6px}
+  .narr-root{padding:4px}
   .narr-card-text{font-size:18px}
+  .narr-caption{max-height:calc(4.2em + 4px)}
   /* two tidy rows: time and position, then the buttons (the empty ::after is the line break) */
   .narr-controls{justify-content:center}
-  .narr-time,.narr-count{order:-2}
+  .narr-time,.narr-count,.narr-status{order:-2}
   .narr-controls::after{content:"";flex-basis:100%;order:-1}
 }
 @media (prefers-reduced-motion: reduce){
