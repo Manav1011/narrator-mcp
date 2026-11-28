@@ -8,7 +8,7 @@ import type { Mode } from '@/render/theme'
 const ZOOMS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
 
 /** A markdown card: the same markdown as a render, drawn on screen while the point is voiced. */
-export function NarrationCard({ markdown, mode }: { markdown: string; mode: Mode }) {
+export function NarrationCard({ markdown, mode, onReady }: { markdown: string; mode: Mode; onReady?: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
   // one zoom for all cards, remembered, like a PDF viewer
   const [stored, setZoom] = useStored('zoom', 1)
@@ -37,6 +37,7 @@ export function NarrationCard({ markdown, mode }: { markdown: string; mode: Mode
     mountVisuals(el, mode, () => cancelled).then((done) => {
       if (cancelled) return done()
       cleanup = done
+      onReady?.()
     })
     return () => ((cancelled = true), cleanup())
   }, [markdown, mode]) // eslint-disable-line react-hooks/exhaustive-deps

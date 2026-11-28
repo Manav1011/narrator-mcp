@@ -9,6 +9,7 @@ import { copy, downloadFile, pad } from '@/lib/format'
 import { isNarration, pathFor } from '@/lib/useDashboard'
 import type { Mode } from '@/render/theme'
 import { toast } from 'sonner'
+import { exportVideo } from '@/lib/video'
 import { CopyId } from './CopyId'
 
 type Props = {
@@ -37,6 +38,11 @@ export function TopBar({ session, current, position, total, oldVersion, onVersio
     setExporting(false)
   }
   const narration = isNarration(current?.id)
+  const exportMp4 = async () => {
+    setExporting(true)
+    await exportVideo(current!.id, mode)
+    setExporting(false)
+  }
   const copyMarkdown = async () => {
     const full = await getJson<FullRender>(renderUrl(current!.id, oldVersion))
     copy(full.markdown, 'Markdown')
@@ -71,19 +77,23 @@ export function TopBar({ session, current, position, total, oldVersion, onVersio
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          {!narration && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label="Download menu" disabled={exporting}>
-                  {exporting ? <Loader2 className="animate-spin" /> : <Download />}
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => void exportFile('pdf')}>Download PDF</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void exportFile('markdown')}>Download markdown</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="Download menu" disabled={exporting}>
+                {exporting ? <Loader2 className="animate-spin" /> : <Download />}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {narration ? (
+                <DropdownMenuItem onSelect={() => void exportMp4()}>Download MP4</DropdownMenuItem>
+              ) : (
+                <>
+                  <DropdownMenuItem onSelect={() => void exportFile('pdf')}>Download PDF</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void exportFile('markdown')}>Download markdown</DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon-sm" aria-label="Copy menu"><Copy /></Button>

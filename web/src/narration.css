@@ -47,6 +47,11 @@
 .narr-text{flex:1 0 auto;white-space:pre;color:var(--foreground)}
 .narr-line.is-lit{background:color-mix(in srgb, var(--primary) 12%, transparent)}
 .narr-line.is-lit::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--primary)}
+.narr-line.is-block{background:color-mix(in srgb, var(--primary) 4%, transparent)}
+.narr-line.is-block::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:color-mix(in srgb, var(--primary) 30%, transparent)}
+.narr-line.is-block .narr-text{opacity:.68}
+/* inside a marked block, the lines being spoken need a stronger light than a block on its own */
+.narr-code:has(.is-block) .narr-line.is-lit:not(.is-add):not(.is-del){background:color-mix(in srgb, var(--primary) 22%, transparent)}
 .narr-line.is-dim{opacity:.62}
 .narr-line.is-del{background:rgba(215,53,53,.14)}
 .narr-line.is-del .narr-sign,.narr-line.is-del .narr-num{color:var(--red-text)}
@@ -74,6 +79,7 @@
 .narr-progress::-moz-range-thumb{width:14px;height:14px;border:0;border-radius:50%;background:var(--primary)}
 .narr-time{font-size:12px;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
 .narr-controls{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.narr-part{font-size:12px;color:var(--muted-foreground);margin-left:6px;font-variant-numeric:tabular-nums}
 .narr-count{font-size:12px;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
 .narr-speed{background:var(--secondary);color:var(--foreground);border:1px solid var(--border);border-radius:var(--radius-sm);padding:2px 4px;font-size:12px}
 /* compact player buttons on desktop; phones keep the larger touch size */
@@ -88,7 +94,7 @@
   .narr-caption{max-height:calc(4.2em + 4px)}
   /* two tidy rows: time and position, then the buttons (the empty ::after is the line break) */
   .narr-controls{justify-content:center}
-  .narr-time,.narr-count,.narr-status{order:-2}
+  .narr-time,.narr-count,.narr-part,.narr-status{order:-2}
   .narr-controls::after{content:"";flex-basis:100%;order:-1}
 }
 @media (prefers-reduced-motion: reduce){

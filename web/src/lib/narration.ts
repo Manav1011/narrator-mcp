@@ -4,8 +4,9 @@ export type NarrationSummary = {
   id: string; session_id: string; number: number; title: string; created_at: string
   step_count: number
 }
+export type NarrationPart = { say: string; start: number; end: number }
 export type NarrationStep = {
-  id: string; say: string; markdown: string | null; chapter: string | null; side: 'new' | 'old' | null; file_id: number | null
+  id: string; say: string; markdown: string | null; parts: NarrationPart[] | null; chapter: string | null; side: 'new' | 'old' | null; file_id: number | null
   start: number | null; end: number | null; audio: 'pending' | 'ready' | 'failed'; duration: number | null
   position: number; rev: number
 }

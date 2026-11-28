@@ -1,0 +1,14 @@
+/* The frame the server photographs for an MP4: 1280x720, saved at 1.5x as 1920x1080. */
+html,body,#root{width:1280px;height:720px;margin:0;overflow:hidden}
+.video-frame{width:100%;height:100%;display:flex;flex-direction:column;background:var(--background);color:var(--foreground)}
+.video-frame .narr-band{padding:8px 20px;font-size:15px}
+.video-frame .narr-band small{font-size:14px}
+.video-frame .narr-where{padding:5px 20px;font-size:14px}
+.video-frame .narr-where .narr-muted{font-size:14px}
+.video-frame .narr-code{font-size:15px;overflow:hidden}
+.video-frame .narr-doc{overflow:hidden}
+.video-frame .narr-zoom{display:none}
+.video-frame .narr-fade{animation:none}
+.video-frame .narr-line{transition:none}
+/* a fixed height, so nothing above moves when the sentence changes */
+.video-subtitle{flex-shrink:0;height:96px;display:flex;align-items:center;justify-content:center;padding:0 60px;border-top:1px solid var(--border);background:var(--card);text-align:center;font-size:21px;line-height:1.35}

@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/button'
 import { NarrationCaption } from '@/components/NarrationCaption'
 import { NarrationCard } from '@/components/NarrationCard'
 import { NarrationCode } from '@/components/NarrationCode'
+import { partOf, partStarts } from '@/lib/captions'
+import { useFollow, useSpans } from '@/lib/spoken'
 import { pad } from '@/lib/format'
 import { load, save } from '@/lib/storage'
 import type { Mode } from '@/render/theme'
@@ -106,7 +108,17 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
 
   const stepId = step?.id
   const clock = useCallback(() => (loaded.current === stepId ? audio.current?.currentTime ?? null : null), [stepId])
-  const words = step && <NarrationCaption key={step.id} narrationId={narrationId} step={step} clock={clock} />
+  // a code point with parts: the highlight, caption and Previous/Next move with the part being spoken.
+  // part is null without word times (voice not ready or failed): then the whole block and text are shown.
+  const parts = step?.parts ?? null
+  const firsts = useMemo(() => (parts ? partStarts(parts.map((p) => p.say)) : []), [parts])
+  const partSpans = useSpans(narrationId, parts ? step : undefined)
+  const part = useFollow(partSpans, clock, (word) => partOf(firsts, word))
+  const focus = parts && part !== null ? parts[part] : null
+  const words = step && (
+    <NarrationCaption key={step.id} narrationId={narrationId} step={step} clock={clock}
+      from={part !== null && parts ? firsts[part] : 0} to={part !== null && parts ? firsts[part + 1] : undefined} />
+  )
 
   const seek = (to: number, keepPlaying: boolean) => {
     if (!steps.length) return
@@ -136,6 +148,8 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
     setPlaying(true)
     seek(at, true)
   }
+  const canGoBack = idx > 0 || (part ?? 0) > 0
+  const canGoOn = idx < steps.length - 1 || (parts !== null && part !== null && part < parts.length - 1)
   const togglePlay = () => {
     if (!steps.length) return
     if (ended) return begin(more ? idx + 1 : 0)
@@ -152,6 +166,17 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
     setEnded(false)
     audio.current.currentTime = to
     setTime(to)
+  }
+
+  /** Previous and Next: through the parts of a point first, then to the neighbouring point. */
+  const move = (by: 1 | -1) => {
+    const target = part === null ? -1 : part + by
+    if (!ended && parts && partSpans && target >= 0 && target < parts.length) {
+      setDetached(false)
+      // just past the word's start, so that word is the current one
+      return scrub(target === 0 ? 0 : partSpans[firsts[target]].start + 0.001)
+    }
+    if (idx + by >= 0 && idx + by < steps.length) go(idx + by)
   }
 
   // the one place that changes the audio source and play/pause
@@ -213,17 +238,29 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
     pointsSlot?.querySelector('[aria-current=step]')?.scrollIntoView({ block: 'nearest' })
   }, [idx, pointsSlot])
 
-  // keys: Space play/pause, Left and Right previous/next; a focused button keeps its own Space
+  // Space always plays or pauses, whatever has focus. It is caught first (capture) and cancelled on both
+  // keydown and keyup, so a focused button, link, menu opener or code view does not also act on it.
+  // Only text fields and an open dialog or menu keep their own Space.
+  useEffect(() => {
+    const onSpace = (e: KeyboardEvent) => {
+      if (e.key !== ' ' || e.ctrlKey || e.metaKey || e.altKey) return
+      const typing = (e.target as HTMLElement).closest?.('textarea, input:not([type=range]), [contenteditable=true]')
+      if (typing || document.querySelector('[role=dialog], [role=menu]')) return
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.type === 'keydown' && !e.repeat) togglePlay() // holding the key down toggles once
+    }
+    addEventListener('keydown', onSpace, true)
+    addEventListener('keyup', onSpace, true)
+    return () => (removeEventListener('keydown', onSpace, true), removeEventListener('keyup', onSpace, true))
+  })
+
+  // keys: Left and Right previous/next
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const slider = (e.target as HTMLElement).matches?.('input[type=range]')
-      if (e.ctrlKey || e.metaKey || e.altKey || (isTyping(e.target) && !(slider && e.key === ' ')) || document.querySelector('[role=dialog], [role=menu]')) return
-      if (e.key === ' ') {
-        if ((e.target as HTMLElement).closest?.('button, a, [role=button]')) return
-        e.preventDefault()
-        togglePlay()
-      } else if (e.key === 'ArrowRight' && idx < steps.length - 1) go(idx + 1)
-      else if (e.key === 'ArrowLeft' && idx > 0) go(idx - 1)
+      if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target) || document.querySelector('[role=dialog], [role=menu]')) return
+      if (e.key === 'ArrowRight') move(1)
+      else if (e.key === 'ArrowLeft') move(-1)
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
@@ -323,6 +360,7 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
           {step.start !== null && (
             <span className="narr-muted">
               lines {step.start}{step.end !== step.start && `-${step.end}`}{step.side === 'old' && ' (old)'}
+              {focus && ` · now ${focus.start}${focus.end !== focus.start ? `-${focus.end}` : ''}`}
             </span>
           )}
         </div>
@@ -330,6 +368,7 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
           key={file.id}
           file={file}
           step={step}
+          focus={focus}
           followKey={`${step.id}:${nonce}`}
           detached={detached}
           onDetach={() => setDetached(true)} // manual scroll stops following the code; the audio carries on
@@ -387,20 +426,21 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
           <div className="narr-controls">
             <span className="narr-time">{formatTime(time)} / {formatTime(length)}</span>
             <span className="narr-count" aria-live="off">{idx + 1} of {steps.length}</span>
+            {parts && part !== null && <span className="narr-part">part {part + 1} of {parts.length}</span>}
             <div className="narr-status">
               <span role="status">{statusText}</span>
               {resumeAt !== null && (
                 <Button variant="outline" size="sm" onClick={() => begin(resumeAt)}>Resume from point {resumeAt + 1}</Button>
               )}
             </div>
-            <Button variant="ghost" size="icon-sm" aria-label="Previous" disabled={idx === 0} onClick={() => go(idx - 1)}>
+            <Button variant="ghost" size="icon-sm" aria-label="Previous" disabled={!canGoBack} onClick={() => move(-1)}>
               <SkipBack />
             </Button>
             <Button size="icon-sm" aria-label={ended ? 'Replay' : playing ? 'Pause' : 'Play'} onClick={togglePlay}
               disabled={audioState === 'failed' && !ended}>
               {ended ? <RotateCcw /> : playing ? <Pause /> : <Play />}
             </Button>
-            <Button variant="ghost" size="icon-sm" aria-label="Next" disabled={idx >= steps.length - 1} onClick={() => go(idx + 1)}>
+            <Button variant="ghost" size="icon-sm" aria-label="Next" disabled={!canGoOn} onClick={() => move(1)}>
               <SkipForward />
             </Button>
             <select className="narr-speed" aria-label="Speed" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import traceback
 from pathlib import Path
 from typing import Annotated
 
@@ -14,6 +15,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 import editing
+import video
 import tts
 import narration as narration_module
 from db import DB
@@ -37,6 +39,8 @@ narrator = narration_module.Narrator(db, lambda event: publish(event), BASE_URL,
 viewers: set[asyncio.Queue] = set()
 # ponytail: one lock for all updates (one process); use per-render locks if updates ever queue up
 update_lock = asyncio.Lock()
+video_lock = asyncio.Lock()  # one video at a time: each runs its own browser and encoder
+video_jobs: dict[str, dict] = {}  # narration id -> {state, progress, theme, error, task}
 # Keep each under 2048 characters: Claude Code is understood to truncate longer text.
 # Instructions say WHEN and WHAT FORMAT; the render description is the syntax reference.
 INSTRUCTIONS = """Agent Renderer shows your work in the user's browser, in two forms:
@@ -272,12 +276,22 @@ narration can have any number. Each call shows on the page at once: write a few,
 NEVER CLOSES: add more at any time. If later asked to add or explain more, use the SAME narration
 (its n_ id; the user can copy it from the page), not a new one. First get_narration to see it. New points go last, so open them with a markdown card saying what you now cover.
 
-Fields: say (required, max 600 characters). For code all of: file (ABSOLUTE path), lines ("52" or
+Fields: say (max 600 characters; required unless a code step has parts). For code all of: file (ABSOLUTE path), lines ("52" or
 "40-78", any length), starts and ends (text copied exactly from the FIRST and the LAST line of the
 range; both are checked). Optional: side "old" for removed code, with old line numbers (needs base);
 chapter (max 80, only on the point that begins it). Without file it is a markdown card: markdown
 (required, max 20000 characters) is shown on screen with the same syntax as render (tables, lists,
 code, callouts, mermaid, vega-lite); say is only spoken, so keep it plain.
+
+PARTS (code step only, INSTEAD of say). Use them whenever a block needs more than two sentences or is
+longer than about 15 lines: the whole block stays marked and the highlight moves to the lines being
+spoken. parts is 1 to 10 of {say (max 300), lines, starts, ends}. Each part's lines must be INSIDE the
+step's lines; starts and ends are copied from that part's first and last line (ends may be left out for
+a single line). List parts in speaking order; they may skip lines or go back. All parts are voiced as one
+clip. Each part's say is one or two full sentences. One wrong part rejects the whole point.
+{"file": "/abs/app.py", "lines": "10-24", "starts": "def save", "ends": "return row", "parts": [
+  {"say": "First it checks the input.", "lines": "11-14", "starts": "if not data", "ends": "raise"},
+  {"say": "Then it saves the row.", "lines": "20-24", "starts": "row =", "ends": "return row"}]}
 
 GOOD NARRATIONS
 - First a markdown card: what this is and covers. Last: the takeaway. One idea per point.
@@ -294,7 +308,7 @@ and resend EVERY point in not_saved, in order, to the SAME narration. Never drop
 ones or start a new narration. If unsure what is saved, use get_narration. No editing yet.
 Blocked: .git, secrets, keys, binaries, files over 1 MB, outside root."""
 
-GET_NARRATION_DESCRIPTION = """Read a narration: title, url and every point (say, file, lines, starts, side, chapter, voice status),
+GET_NARRATION_DESCRIPTION = """Read a narration: title, url and every point (say, parts, file, lines, starts, side, chapter, voice status),
 without file contents. Use it before adding to an existing narration, and after an error or an
 interruption, to see what is already saved. Voice "pending" is normal; "failed" means the voice server
 had a problem (the text still plays): tell the user, do not remake the narration."""
@@ -318,7 +332,7 @@ async def add_steps(
     steps: Annotated[list[dict], Field(
         description="1 to 5 points, in playing order",
         # no maxItems here: the server must be the one to refuse, so its reply can say what to do
-        json_schema_extra={"items": narration_module.Step.model_json_schema()},
+        json_schema_extra={"items": narration_module.step_schema()},
     )],
 ) -> dict:
     return await narrator.add_steps(narration_id, steps)
@@ -361,6 +375,11 @@ async def validate_page(request: Request):
 @mcp.custom_route("/print", methods=["GET"])
 async def print_page(request: Request):
     return page("print.html")
+
+
+@mcp.custom_route("/video", methods=["GET"])
+async def video_page(request: Request):
+    return page("video.html")
 
 
 @mcp.custom_route("/assets/{name}", methods=["GET"])
@@ -467,6 +486,68 @@ async def api_narration_pauses(request: Request):
         return JSONResponse(await asyncio.to_thread(tts.pauses, path))
     except (OSError, subprocess.SubprocessError):
         return JSONResponse([])  # the captions are then timed by word length alone
+
+
+def video_file(nid: str, theme: str) -> Path:
+    return db.path.parent / "videos" / f"{nid}-{theme}.mp4"
+
+
+def video_status(nid: str) -> dict:
+    job = video_jobs.get(nid)
+    if not job:
+        return {"state": "none"}
+    return {key: job[key] for key in ("state", "progress", "theme", "error")}
+
+
+async def make_video(nid: str, job: dict) -> None:
+    try:
+        async with video_lock:
+            job["state"] = "running"
+
+            def progress(value: float):
+                job["progress"] = round(value, 3)
+
+            await video.export(BASE_URL, nid, job["theme"], lambda step: narrator.audio_path(nid, step),
+                               video_file(nid, job["theme"]), progress)
+        job["state"] = "done"
+    except Exception as error:  # the page is told; a failed export must never take the server down
+        traceback.print_exc()
+        job.update(state="error", error=str(error)[:300])
+
+
+@mcp.custom_route("/api/narrations/{nid}/video", methods=["GET", "POST"])
+async def api_narration_video(request: Request):
+    """POST starts an export; GET tells how far it is."""
+    nid = request.path_params["nid"]
+    if not db.narration(nid):
+        return JSONResponse({"error": "Unknown narration"}, 404)
+    if request.method == "GET" or video_status(nid)["state"] in ("waiting", "running"):
+        return JSONResponse(video_status(nid))
+    narrator.requeue(nid)  # a failed or forgotten voice clip gets another try
+    voices = [step["audio"] for step in db.narration_steps(nid)]
+    if not voices:
+        return JSONResponse({"error": "This narration has no points yet."}, 409)
+    if "failed" in voices:
+        return JSONResponse({"error": f"The voice failed for {voices.count('failed')} points. "
+                                      "Check the voice server, then try again."}, 409)
+    if "pending" in voices:
+        return JSONResponse({"error": f"The voice is still being made for {voices.count('pending')} points. "
+                                      "Try again shortly."}, 409)
+    theme = "light" if request.query_params.get("theme") == "light" else "dark"
+    job = video_jobs[nid] = {"state": "waiting", "progress": 0.0, "theme": theme, "error": None}
+    job["task"] = asyncio.create_task(make_video(nid, job))  # kept, so it is not garbage collected
+    return JSONResponse(video_status(nid), 202)
+
+
+@mcp.custom_route("/api/narrations/{nid}/video/file", methods=["GET"])
+async def api_narration_video_file(request: Request):
+    nid = request.path_params["nid"]
+    job = video_jobs.get(nid)
+    narration = db.narration(nid)
+    if not narration or not job or job["state"] != "done" or not video_file(nid, job["theme"]).is_file():
+        return JSONResponse({"error": "No video is ready"}, 404)
+    name = {**narration, "version": 1, "latest_version": 1}
+    return FileResponse(video_file(nid, job["theme"]), media_type="video/mp4", headers=attachment(name, "mp4"))
 
 
 @mcp.custom_route("/events", methods=["GET"])

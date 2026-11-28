@@ -9,10 +9,11 @@ const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').match
  * Scrolling follows the step unless the reader has scrolled by hand (onDetach).
  */
 export function NarrationCode({
-  file, step, followKey, detached, onDetach,
+  file, step, focus, followKey, detached, onDetach,
 }: {
   file: NarrationFile
   step: NarrationStep
+  focus: { start: number; end: number } | null // the lines being spoken, inside the step's range
   followKey: string
   detached: boolean
   onDetach: () => void
@@ -32,16 +33,21 @@ export function NarrationCode({
       : highlightedRows(file.rows, step.side, step.start, step.end)),
     [file.rows, step.side, step.start, step.end],
   )
+  const spoken = useMemo(
+    () => (focus ? highlightedRows(file.rows, step.side, focus.start, focus.end) : null),
+    [file.rows, step.side, focus],
+  )
+  const follow = spoken?.first ?? first
 
   useLayoutEffect(() => {
     const fileChanged = lastFile.current !== file.id
     lastFile.current = file.id
-    if (detached || first < 0) return
-    const target = box.current?.querySelector<HTMLElement>(`[data-row="${first}"]`)
+    if (detached || follow < 0) return
+    const target = box.current?.querySelector<HTMLElement>(`[data-row="${follow}"]`)
     if (!box.current || !target) return
     const top = Math.max(0, target.offsetTop - box.current.clientHeight / 3)
     box.current.scrollTo({ top, behavior: fileChanged || reducedMotion() ? 'auto' : 'smooth' })
-  }, [followKey, detached, first, file.id])
+  }, [followKey, detached, follow, file.id])
 
   return (
     <div className="narr-file narr-fade">
@@ -58,13 +64,15 @@ export function NarrationCode({
         }}
       >
         {file.rows.map((row, r) => {
-          const lit = r >= first && r <= last
+          const inBlock = r >= first && r <= last
+          // with parts, the spoken lines are lit and the rest of the block stays marked
+          const lit = spoken ? r >= spoken.first && r <= spoken.last : inBlock
           const text = row.op === '-' ? html.old?.[row.old! - 1] : html.new?.[row.new! - 1]
           return (
             <div
               key={r}
               data-row={r}
-              className={cn('narr-line', row.op === '-' && 'is-del', row.op === '+' && 'is-add', first >= 0 && (lit ? 'is-lit' : 'is-dim'))}
+              className={cn('narr-line', row.op === '-' && 'is-del', row.op === '+' && 'is-add', first >= 0 && (lit ? 'is-lit' : inBlock ? 'is-block' : 'is-dim'))}
             >
               {file.old_lines && <span className="narr-num">{row.old ?? ''}</span>}
               <span className="narr-num">{row.new ?? ''}</span>

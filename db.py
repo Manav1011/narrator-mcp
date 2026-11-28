@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS narration_files(
   path TEXT NOT NULL, old_text TEXT, new_text TEXT, UNIQUE(narration_id, path));
 CREATE TABLE IF NOT EXISTS narration_steps(
   id TEXT PRIMARY KEY, narration_id TEXT NOT NULL REFERENCES narrations(id), position INTEGER NOT NULL,
-  say TEXT NOT NULL, markdown TEXT, file_id INTEGER REFERENCES narration_files(id), start INTEGER, end INTEGER,
+  say TEXT NOT NULL, markdown TEXT, parts TEXT, file_id INTEGER REFERENCES narration_files(id), start INTEGER, end INTEGER,
   starts TEXT, side TEXT, chapter TEXT, audio TEXT NOT NULL DEFAULT 'pending', duration REAL,
   rev INTEGER NOT NULL DEFAULT 0,
   UNIQUE(narration_id, position));
@@ -57,8 +57,9 @@ class DB:
                     con.execute(f"ALTER TABLE renders ADD COLUMN {column} {kind}")
             if "number" not in {row["name"] for row in con.execute("PRAGMA table_info(narrations)")}:
                 con.execute("ALTER TABLE narrations ADD COLUMN number INTEGER")
-            if "markdown" not in {row["name"] for row in con.execute("PRAGMA table_info(narration_steps)")}:
-                con.execute("ALTER TABLE narration_steps ADD COLUMN markdown TEXT")
+            for column in ("markdown", "parts"):
+                if column not in {row["name"] for row in con.execute("PRAGMA table_info(narration_steps)")}:
+                    con.execute(f"ALTER TABLE narration_steps ADD COLUMN {column} TEXT")
             for table in ("narrations", "narration_steps"):  # rev: lets the page fetch only what changed
                 if "rev" not in {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}:
                     con.execute(f"ALTER TABLE {table} ADD COLUMN rev INTEGER NOT NULL DEFAULT 0")
@@ -240,9 +241,9 @@ class DB:
                 ids.append(sid)
                 file_id = None if step["path"] is None else file_ids.get(step["path"]) or self._file_id(con, nid, step["path"])
                 con.execute(
-                    "INSERT INTO narration_steps(id, narration_id, position, say, markdown, file_id, start, end, starts, side, chapter, audio, rev) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?)",
-                    (sid, nid, position, step["say"], step.get("markdown"), file_id, step["start"], step["end"],
+                    "INSERT INTO narration_steps(id, narration_id, position, say, markdown, parts, file_id, start, end, starts, side, chapter, audio, rev) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)",
+                    (sid, nid, position, step["say"], step.get("markdown"), step.get("parts"), file_id, step["start"], step["end"],
                      step.get("starts"), step["side"], step["chapter"], rev),
                 )
             con.execute("COMMIT")

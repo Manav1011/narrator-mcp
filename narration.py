@@ -3,6 +3,7 @@ files, makes voice audio and the web page plays it. Only paths and words come fr
 import asyncio
 import difflib
 import fnmatch
+import json
 import os
 import re
 import subprocess
@@ -11,12 +12,13 @@ import traceback
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 import tts
 
 MAX_PER_CALL = 5  # per call only, so the viewer sees progress; a narration can have any number of steps
 VOICE_AHEAD = 5  # the viewer's point and the next few are voiced before everything else
+MAX_PARTS = 10
 MAX_FILE_BYTES = 1024 * 1024
 GIT_TIMEOUT = 20
 SECRET_NAMES = [
@@ -29,11 +31,32 @@ class StepError(Exception):
     pass
 
 
+class Part(BaseModel):
+    """A few sentences about some lines inside the step's block."""
+    model_config = ConfigDict(extra="forbid")
+    say: str = Field(max_length=300, description="Spoken while these lines are highlighted; plain words only")
+    lines: str = Field(description="Lines inside the step's range, e.g. 108-121")
+    starts: str = Field(description="Text copied from the first of these lines")
+    ends: str | None = Field(None, description="Text copied from the last of these lines; may be left out for one line")
+
+    @field_validator("say", "starts", "ends")
+    @classmethod
+    def not_blank(cls, value):
+        if value is not None and not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+
 class Step(BaseModel):
     """One narration point."""  # shown to the agent; path, range and content checks are in Narrator._check
     model_config = ConfigDict(extra="forbid")
-    say: str = Field(
-        max_length=600, description="Spoken by text-to-speech: plain words only, no identifiers, paths or symbols"
+    say: str | None = Field(
+        None, max_length=600,
+        description="Spoken by text-to-speech: plain words only, no identifiers, paths or symbols. Required without parts",
+    )
+    parts: list[Part] | None = Field(
+        None, min_length=1, max_length=MAX_PARTS,
+        description="Code step only, instead of say: the highlight moves through these as the voice reads them",
     )
     markdown: str | None = Field(
         None, max_length=20000, description="Markdown card only: shown on screen, same syntax as render"
@@ -53,6 +76,45 @@ class Step(BaseModel):
         if value is not None and not value.strip():
             raise ValueError("must not be blank")
         return value
+
+    @model_validator(mode="after")
+    def say_or_parts(self):
+        if (self.say is None) == (self.parts is None):
+            raise ValueError("a point needs say, or parts for a code step, but not both")
+        return self
+
+
+def step_schema() -> dict:
+    """The schema of one point, with Part written in place: a $ref would dangle inside the tool's schema."""
+    schema = Step.model_json_schema()
+    part = schema.pop("$defs")["Part"]
+    next(option for option in schema["properties"]["parts"]["anyOf"] if "items" in option)["items"] = part
+    return schema
+
+
+def sentence(text: str) -> str:
+    """Parts are voiced as one text; a full stop makes the voice pause where the highlight moves."""
+    text = text.strip()
+    return text if re.search(r"""[.!?]["')\]]*$""", text) else text.rstrip(",;:") + "."
+
+
+def check_parts(path: str, lines: list[str], parts: list[Part], start: int, end: int, note: str) -> list[dict]:
+    """Every part must lie inside the step's block, with its edge text on its own first and last line."""
+    checked = []
+    for number, part in enumerate(parts, 1):
+        try:
+            first, last = _parse_lines(part.lines)
+            if first < start or last > end:
+                raise StepError(f"lines {part.lines!r} are outside the step's block {start}-{end}.")
+            _check_edge("starts", path, lines, part.starts, first, last, note)
+            if part.ends is not None:
+                _check_edge("ends", path, lines, part.ends, first, last, note)
+            elif first != last:
+                raise StepError(f"ends is needed because lines {part.lines!r} cover more than one line.")
+        except StepError as error:
+            raise StepError(f"part {number}: {error}") from None
+        checked.append({"say": sentence(part.say), "start": first, "end": last})
+    return checked
 
 
 def allowed_roots() -> list[str]:
@@ -186,7 +248,7 @@ class Narrator:
         total = narration["step_count"] + len(accepted)
         if failed is not None:
             lost = [
-                {"index": i, "say": str(s.get("say", ""))[:80]} for i, s in enumerate(steps) if i >= failed["index"]
+                {"index": i, "say": _preview(s)} for i, s in enumerate(steps) if i >= failed["index"]
             ]
             return {
                 "ok": False, "accepted": accepted, "step_count": total, "failed": failed, "errors": [failed["error"]],
@@ -211,7 +273,8 @@ class Narrator:
             "ref": narration["ref"], "url": self.url(narration["session_id"], nid),
             "steps": [
                 {"id": s["id"], "say": s["say"], "file": files.get(s["file_id"]), "lines": _lines_label(s),
-                 "starts": s["starts"], "side": s["side"], "chapter": s["chapter"], "audio": s["audio"]}
+                 "starts": s["starts"], "side": s["side"], "chapter": s["chapter"], "audio": s["audio"],
+                 "parts": _stored_parts(s) and [{"say": part["say"], "lines": _lines_label(part)} for part in _stored_parts(s)]}
                 for s in steps
             ],
         }
@@ -294,7 +357,7 @@ class Narrator:
         self.requeue(nid)
         steps = [
             {"id": s["id"], "position": s["position"], "rev": s["rev"], "say": s["say"], "chapter": s["chapter"],
-             "markdown": s["markdown"],
+             "markdown": s["markdown"], "parts": _stored_parts(s),
              "side": s["side"], "file_id": s["file_id"], "start": s["start"], "end": s["end"], "audio": s["audio"],
              "duration": s["duration"]}
             for s in self.db.changed_narration_steps(nid, since)
@@ -354,8 +417,10 @@ class Narrator:
             step = Step.model_validate(raw)
         except ValidationError as error:
             raise StepError(_model_message(error)) from None
-        common = {"say": step.say, "chapter": step.chapter, "markdown": step.markdown}
+        common = {"say": step.say, "chapter": step.chapter, "markdown": step.markdown, "parts": None}
         if step.file is None:
+            if step.parts is not None:
+                raise StepError("parts are only for a code step: they need a file.")
             if step.markdown is None:
                 raise StepError("A markdown card (no file) needs markdown: the text shown on screen.")
             extra = [name for name in ("lines", "starts", "ends", "side") if getattr(step, name) is not None]
@@ -397,6 +462,10 @@ class Narrator:
         _check_edge("starts", path, lines, step.starts, start, end, note)
         _check_edge("ends", path, lines, step.ends, start, end, note)
         row = {**common, "path": path, "start": start, "end": end, "side": side, "starts": step.starts.strip()}
+        if step.parts is not None:
+            parts = check_parts(path, lines, step.parts, start, end, note)
+            # the joined text is what is voiced and listed, so audio and captions work like any other point
+            row.update(say=" ".join(part["say"] for part in parts), parts=json.dumps(parts))
         return row, new_snapshot
 
 
@@ -503,6 +572,18 @@ def _model_message(error: ValidationError) -> str:
         value = value[:77] + "..."
     message = first["msg"].removeprefix("Value error, ")
     return f"{field} {value}: {message}"
+
+
+def _preview(step: dict) -> str:
+    """The start of a rejected point's words, so the agent can tell which one it was."""
+    say = step.get("say")
+    if say is None and isinstance(step.get("parts"), list) and step["parts"] and isinstance(step["parts"][0], dict):
+        say = step["parts"][0].get("say")
+    return str(say or "")[:80]
+
+
+def _stored_parts(step: dict) -> list[dict] | None:
+    return json.loads(step["parts"]) if step["parts"] else None
 
 
 def _lines_label(step: dict) -> str | None:

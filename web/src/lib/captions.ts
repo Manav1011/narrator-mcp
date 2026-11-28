@@ -73,6 +73,23 @@ export function wordSpans(words: Word[], duration: number, pauses: Pause[]): Spa
   return spans
 }
 
+/** Where each part begins, as a word index into the joined text (the parts joined by spaces). */
+export function partStarts(says: string[]) {
+  let next = 0
+  return says.map((say) => {
+    const first = next
+    next += splitWords(say).length
+    return first
+  })
+}
+
+/** The part that holds this word; the first one before anything is spoken. */
+export function partOf(starts: number[], word: number) {
+  let part = 0
+  while (part + 1 < starts.length && starts[part + 1] <= word) part++
+  return part
+}
+
 /** The word being said at `time`; during a pause the last one stays lit. -1 before the first. */
 export function wordAt(spans: Span[], time: number) {
   let index = -1

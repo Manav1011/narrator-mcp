@@ -202,6 +202,28 @@ async def validation(client, sid, fx):
         ([{"say": "x", "file": main, "lines": "0", "starts": "def", "ends": "def"}], "start at 1"),
         ([{"say": "x", "file": main, "lines": "one", "starts": "def", "ends": "def"}], "must look like"),
     ]
+    def parted(parts, lines="1-3", ends="return 0", **extra):
+        return [{"file": main, "lines": lines, "starts": "def main", "ends": ends, "parts": parts, **extra}]
+
+    good = {"say": "The start.", "lines": "1", "starts": "def main"}
+    cases += [
+        (parted([good], say="x"), "not both"),
+        ([{"file": main, "lines": "1", "starts": "def", "ends": "def"}], "needs say, or parts"),
+        ([{"markdown": "m", "parts": [good]}], "parts are only for a code step"),
+        (parted([{"say": "x", "lines": "3", "starts": "return 0"}], lines="1-2", ends="print"), "part 1: lines '3' are outside the step's block 1-2"),
+        (parted([{"say": "x", "lines": "1-3", "starts": "print", "ends": "return 0"}]), "part 1: starts"),
+        (parted([good, {"say": "x", "lines": "2", "starts": "return 0"}]), "part 2: starts"),
+        (parted([{"say": "x", "lines": "1-2", "starts": "def main", "ends": "return 0"}]), "part 1: ends"),
+        (parted([{"say": "x", "lines": "1-2", "starts": "def main"}]), "part 1: ends is needed"),
+        (parted([{"say": "x", "lines": "2-1", "starts": "x", "ends": "x"}]), "part 1: lines '2-1': the start is after the end"),
+        (parted([{"say": "x", "lines": "0-1", "starts": "def", "ends": "def"}]), "start at 1"),
+        (parted([]), "parts"),
+        (parted([good] * 11), "parts"),
+        (parted([{**good, "say": "x" * 301}]), "parts.0.say"),
+        (parted([{**good, "say": "  "}]), "must not be blank"),
+        (parted([{**good, "bogus": 1}]), "bogus"),
+        (parted([{"say": "x", "starts": "def main"}]), "parts.0.lines"),
+    ]
     for steps, needle in cases:
         result = await bad(steps, needle)
         assert result["ok"] is False and result["accepted"] == [], result
@@ -221,6 +243,23 @@ async def validation(client, sid, fx):
     result = await bad([{"say": "x", "file": main, "lines": "1-6", "starts": "return", "ends": "return"}], "")
     assert "line(s) 3, 6" in result["errors"][0], result
     ok("starts that is on another line names the lines where it is found")
+
+    # accepted: parts are joined (with full stops) into the voiced text; they may skip lines and go back
+    parts_nid = (await call(client, "start_narration", session_id=sid, title="Parts", root=root))["narration_id"]
+    result = await call(client, "add_steps", narration_id=parts_nid, steps=parted([
+        {"say": "Then it returns", "lines": "3", "starts": "return 0"},
+        {"say": "Back to the top.", "lines": "1-2", "starts": "def main", "ends": "print"},
+    ]))
+    assert result["ok"], result
+    [step] = (await call(client, "get_narration", narration_id=parts_nid))["steps"]
+    assert step["say"] == "Then it returns. Back to the top." and step["lines"] == "1-3", step
+    assert step["parts"] == [{"say": "Then it returns.", "lines": "3"}, {"say": "Back to the top.", "lines": "1-2"}], step
+    web = get(f"/api/narrations/{parts_nid}")["steps"][0]["parts"]
+    assert web[1] == {"say": "Back to the top.", "start": 1, "end": 2}, web
+    [tool] = [t for t in await client.list_tools() if t.name == "add_steps"]
+    schema = json.dumps(tool.inputSchema)
+    assert '"parts"' in schema and "$ref" not in schema, schema
+    ok("a code point with parts is saved, read back, and described in the tool schema without references")
 
     unknown = await call(client, "add_steps", narration_id="n_missing", steps=[{"say": "x", "markdown": "x"}])
     assert unknown["ok"] is False and "Unknown narration_id" in unknown["errors"][0], unknown
@@ -511,13 +550,14 @@ def voice_order():
 def caption_timing():
     """The word timing runs in the browser; node can run the same file."""
     script = """
-    import {splitWords, wordSpans, wordAt} from './web/src/lib/captions.ts'
+    import {splitWords, wordSpans, wordAt, partStarts, partOf} from './web/src/lib/captions.ts'
+    const firsts = partStarts(['One two.', 'Three four five, six.', 'Seven.'])
     const words = splitWords('One two. Three four five, six. Seven.')
     const pauses = [[0, 0.25], [1.5, 1.9], [4.0, 4.3], [5.0, 5.4], [6.6, 7]]
     const spans = wordSpans(words, 7, pauses)
     console.log(JSON.stringify({sentences: words.map(w => w.sentence), spans,
       at: [0, 0.3, 1.7, 1.95].map(t => wordAt(spans, t)), plain: wordSpans(words, 7, []),
-      silent: wordSpans(words, 2, [[0, 2]])}))
+      silent: wordSpans(words, 2, [[0, 2]]), firsts, parts: [-1, 0, 1, 2, 5, 6].map(w => partOf(firsts, w))}))
     """
     out = json.loads(subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", script], cwd=ROOT,
                                     check=True, capture_output=True, text=True).stdout)
@@ -530,7 +570,72 @@ def caption_timing():
     for key in ("spans", "plain", "silent"):
         assert len(out[key]) == 7 and all(a["start"] <= a["end"] <= b["start"] + 1e-6 for a, b in zip(out[key], out[key][1:])), key
     assert out["at"] == [-1, 0, 1, 2], out["at"]  # nothing yet, first word, held through a pause, next sentence
+    assert out["firsts"] == [0, 2, 6] and out["parts"] == [0, 0, 0, 1, 1, 2], out
     ok("caption timing: pauses pin the punctuation, words stay in order, and a silent clip still works")
+
+
+def video_timing():
+    """The MP4's timeline: each run of subtitles about the same lines is read once, top to bottom."""
+    sys.path.insert(0, str(ROOT))
+    import video
+
+    def play(shots, tops, clip, page=2.0):
+        events, total = video.timeline(shots, tops, clip, page)
+        shown = video.frames(events, total)
+        assert sum(count for _, _, count in shown) == total and all(count > 0 for _, _, count in shown), shown
+        return shown, total / video.FPS
+
+    # three sentences about one tall block: it scrolls down once and never jumps back to the top
+    sentences = [{"at": at, "part": None} for at in (0, 4.0, 8.0)]
+    shown, seconds = play(sentences, [[0, 300, 600]] * 3, 12.0)
+    scrolls = [top for _, top, _ in shown]
+    assert scrolls == sorted(scrolls) and scrolls[0] == 0 and scrolls[-1] == 600, scrolls
+    assert sorted({shot for shot, _, _ in shown}) == [0, 1, 2] and abs(seconds - 12.4) < 0.1, (shown, seconds)
+    # parts: each has its own place, and the change between them is a scroll of a few single frames
+    parts = [{"at": 0, "part": 0}, {"at": 3.0, "part": 1}]
+    shown, _ = play(parts, [[0], [500]], 6.0)
+    assert [c for _, _, c in shown].count(1) >= video.SCROLL_FRAMES and shown[-1][:2] == (1, 500), shown
+    # a long card with a short voice is slowed down so every screen can be read; a short one is not
+    _, long = play([{"at": 0, "part": None}], [[0, 400, 800, 1200]], 3.0, video.CARD_PAGE_SECONDS)
+    _, short = play([{"at": 0, "part": None}], [[0]], 3.0, video.CARD_PAGE_SECONDS)
+    assert long >= 4 * video.CARD_PAGE_SECONDS and abs(short - 3.4) < 0.1, (long, short)
+    ok("video timing: tall blocks scroll once, parts move the view, and long cards get time to be read")
+
+
+async def video_export(client, nid):
+    """The whole export through the web routes: a real MP4 with picture and sound of equal length."""
+    url = f"{BASE}/api/narrations/{nid}/video"
+
+    def send(address, method="GET"):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(address, method=method), timeout=60) as reply:
+                return reply.status, reply.headers, reply.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers, error.read()
+
+    assert (await asyncio.to_thread(send, url + "/file"))[0] == 404
+    assert (await asyncio.to_thread(send, f"{BASE}/api/narrations/n_missing/video", "POST"))[0] == 404
+    status, _, body = await asyncio.to_thread(send, url + "?theme=light", "POST")
+    assert status == 202, (status, body)
+    for _ in range(600):
+        state = json.loads((await asyncio.to_thread(send, url))[2])
+        if state["state"] not in ("waiting", "running"):
+            break
+        await asyncio.sleep(0.5)
+    assert state["state"] == "done" and state["progress"] == 1.0, state
+    status, headers, data = await asyncio.to_thread(send, url + "/file")
+    assert status == 200 and headers["content-type"] == "video/mp4" and ".mp4" in headers["content-disposition"], headers
+    with tempfile.NamedTemporaryFile(suffix=".mp4") as file:
+        file.write(data)
+        file.flush()
+        probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", file.name],
+                                          check=True, capture_output=True, text=True).stdout)["streams"]
+    picture, sound = sorted(probe, key=lambda s: s["codec_type"], reverse=True)
+    assert (picture["codec_name"], picture["width"], picture["height"]) == ("h264", 1920, 1080), picture
+    voiced = sum(step["duration"] for step in get(f"/api/narrations/{nid}")["steps"])
+    assert sound["codec_name"] == "aac" and float(picture["duration"]) >= voiced, (sound, voiced)
+    assert abs(float(picture["duration"]) - float(sound["duration"])) < 0.2, (picture["duration"], sound["duration"])
+    ok("video export: the web routes make a 1080p MP4 whose picture and sound are the same length")
 
 
 async def ui_setup(client, sid, fx):
@@ -891,6 +996,7 @@ async def run_all(db_path: str, fx: dict, fake: FakeVoice):
             await many_steps(client, sid, fx)
             walk, live = await ui_setup(client, sid, fx)
             await wait_until(lambda: all(s["audio"] == "ready" for s in get(f"/api/narrations/{walk}")["steps"]))
+            await video_export(client, walk)
             await ui_checks(sid, walk, cid, live, client, str(fx["repo"]))
     finally:
         stop_server(proc)
@@ -914,7 +1020,7 @@ if __name__ == "__main__":
     fake = FakeVoice()
     with tempfile.TemporaryDirectory() as tmp:
         fixture = make_fixture(Path(tmp))
-        old_database_upgrade(tmp); voice_order(); caption_timing()
+        old_database_upgrade(tmp); voice_order(); caption_timing(); video_timing()
         asyncio.run(run_all(f"{tmp}/narration.db", fixture, fake))
     fake.close()
     print("ALL PASSED")
