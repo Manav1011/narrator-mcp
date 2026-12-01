@@ -239,6 +239,32 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
     if (started) save(`narr.${narrationId}`, idx)
   }, [started, idx, narrationId])
 
+  // points the reader has not been shown yet are marked "New". The first visit counts everything as known.
+  const knownKey = `narr.known.${narrationId}`
+  const [known, setKnown] = useState<Set<string> | null>(() => {
+    const ids = load<string[] | null>(knownKey, null)
+    return ids ? new Set(ids) : null
+  })
+  const remember = (next: Set<string>) => (setKnown(next), save(knownKey, [...next]))
+  const announced = useRef(new Set<string>())
+  useEffect(() => {
+    if (!detail) return
+    if (known === null) return remember(new Set(steps.map((s) => s.id)))
+    const fresh = steps.filter((s) => !known.has(s.id) && !announced.current.has(s.id))
+    if (!fresh.length) return
+    fresh.forEach((s) => announced.current.add(s.id))
+    const first = steps.indexOf(fresh[0])
+    toast(`${fresh.length} new ${fresh.length === 1 ? 'point' : 'points'} added`, {
+      description: shortLabel(fresh[0].say),
+      action: { label: 'Show', onClick: () => go(first) },
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [steps])
+  useEffect(() => {
+    if (step && known && !known.has(step.id)) remember(new Set(known).add(step.id))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step?.id, known])
+
   // points added while on the end screen; the current position never moves otherwise
   const more = ended ? Math.max(0, steps.length - idx - 1) : 0
   useEffect(() => {
@@ -305,6 +331,7 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
                 >
                   <span className="narr-tick" aria-hidden>{i < idx ? <Check /> : null}</span>
                   <span>{shortLabel(steps[i].say)}</span>
+                  {known && !known.has(steps[i].id) && <span className="narr-new">New</span>}
                 </button>
               </li>
             ))}
