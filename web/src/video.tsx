@@ -63,7 +63,7 @@ async function main() {
     getJson<NarrationDetail & { session_id: string }>(`/api/narrations/${encodeURIComponent(id)}`),
     getJson<Session[]>('/api/sessions'),
   ])
-  const steps = detail.steps
+  const steps = detail.steps.filter((s) => !s.exclude_from_video) // long cards are left out of the video
   const sessionName = sessions.find((s) => s.id === detail.session_id)?.name ?? ''
   const names = chapters(steps)
   const files = new Map<number, NarrationFile>()

@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Captions, CaptionsOff, Check, Play, Pause, RotateCcw, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react'
+import { Captions, CaptionsOff, Check, Download, Play, Pause, RotateCcw, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { NarrationCaption } from '@/components/NarrationCaption'
 import { NarrationCard } from '@/components/NarrationCard'
 import { NarrationCode } from '@/components/NarrationCode'
 import { partOf, partStarts } from '@/lib/captions'
 import { useFollow, useSpans } from '@/lib/spoken'
-import { pad } from '@/lib/format'
+import { downloadCard, pad } from '@/lib/format'
+import { setInVideo } from '@/lib/video'
+import { isLongScreens, useCardScreens, videoSeconds } from '@/lib/cardScreens'
 import { load, save } from '@/lib/storage'
 import type { Mode } from '@/render/theme'
 import {
   audioUrl, chapterGroups, chapters, formatTime, mergeDetail, shortLabel,
-  type NarrationDetail, type NarrationFile,
+  type NarrationDetail, type NarrationFile, placeAfterRemoval, type NarrationStep,
 } from '@/lib/narration'
 import { cn } from '@/lib/utils'
 import '@/narration.css'
@@ -54,6 +58,18 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
 
   const detail = view.status === 'ready' ? view.detail : null
   const steps = detail?.steps ?? []
+  // points can be removed while the page is open. Adjusted during render, so the audio effect never sees
+  // a wrong point in between and the one being played carries on without restarting.
+  const [seen, setSeen] = useState<NarrationStep[]>()
+  if (detail && detail.steps !== seen) {
+    setSeen(detail.steps)
+    if (seen?.some((s) => !detail.steps.some((n) => n.id === s.id))) {
+      const at = placeAfterRemoval(seen, detail.steps, idx)
+      setIdx(at)
+      if (detail.steps[at]?.id !== seen[idx]?.id) setTime(0) // the point on screen was removed
+      if (!detail.steps.length) (setPlaying(false), setEnded(false))
+    }
+  }
   const step = steps[idx]
   const audioState = step ? (broken === step.id ? 'failed' : step.audio) : undefined
   const names = useMemo(() => chapters(steps), [steps])
@@ -63,6 +79,7 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
   const requested = useRef(new Set<number>())
   const fileId = step?.file_id ?? null
   const file = fileId !== null ? contents[fileId] : undefined
+  const screens = useCardScreens(step?.id, fileId === null ? step?.markdown : null)
   const nextFileId = steps[idx + 1]?.file_id ?? null
   useEffect(() => {
     for (const id of [fileId, nextFileId]) {
@@ -182,7 +199,12 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
   // the one place that changes the audio source and play/pause
   useEffect(() => {
     const a = audio.current
-    if (!a || !step) return
+    if (!a) return
+    if (!step) {
+      a.pause() // every point was removed
+      loaded.current = null
+      return
+    }
     if (audioState === 'failed') {
       a.pause()
       if (playing) setPlaying(false)
@@ -405,6 +427,29 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
         <div className="narr-band">
           <span>NARRATION{detail && ` / ${pad(detail.number)}`}</span>
           <small>{names[idx] || sessionName}</small>
+          {step && fileId === null && step.markdown !== null && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button className="narr-mode" aria-label="Download menu"><Download /></button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => void downloadCard(narrationId, step.id, 'pdf', mode).catch(() => toast.error('Could not download the PDF. Check that the server is running.'))}>Download PDF</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void downloadCard(narrationId, step.id, 'markdown', mode).catch(() => toast.error('Could not download the markdown. Check that the server is running.'))}>Download markdown</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuCheckboxItem
+                  checked={!step.exclude_from_video}
+                  onCheckedChange={(on) => void setInVideo(narrationId, step.id, on === true).catch(() => toast.error('Could not change the video choice. Check that the server is running.'))}
+                >
+                  Include in video
+                </DropdownMenuCheckboxItem>
+                {screens !== null && isLongScreens(screens) && (
+                  <DropdownMenuLabel className="max-w-56 text-xs font-normal text-muted-foreground">
+                    This card is about {screens} screens: it adds about {videoSeconds(screens)} seconds to the video.
+                  </DropdownMenuLabel>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
         <div className="narr-main">{body}</div>
       {steps.length > 0 && (

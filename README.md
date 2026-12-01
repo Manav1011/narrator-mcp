@@ -33,27 +33,29 @@ Add `--scope user` to use it in every project. Any MCP client that supports HTTP
 
 Suggested agent rule (for example in `CLAUDE.md`):
 
-> For anything longer than a few lines, use the renderer's `render` tool, then reply with one line.
+> For anything longer than a few lines, start a render with `start_render`, add its points with `add_steps`, then reply with one line.
 
 ## Tools
+
+Everything is a render: an ordered list of points. A point is a markdown card (shown and spoken) or a code
+point (a voiced walk-through of real code). Its id is `n_`; each point has an `st_` id.
 
 | Tool | Inputs | Result |
 |---|---|---|
 | `start_session` | `name`, `agent?` | `session_id`, `url` |
-| `render` | `session_id`, `title`, `markdown`, `subtitle?`, `section?` | `ok`, `render_id`, `number`, `url`, `viewers`, or `errors` |
-| `get_render` | `render_id`, and one of `offset`/`limit`, `search`, `outline` | Numbered lines and document details |
-| `update_render` | `render_id`, `edits?` (`old_text`, `new_text`, `replace_all?`), `title?`, `subtitle?`, `section?` | New `version` and changed lines, or `errors` |
+| `start_render` | `session_id`, `title`, `root?`, `base?`, `ref?` | `narration_id`, `url`. Leave out `root` for a document of markdown cards |
+| `add_steps` | `narration_id`, `steps` (1 to 20 per call and 2 MB of text, any number in total: `say`, `markdown?`, `exclude_from_video?`, `file?`, `lines?`, `starts?`, `ends?`, `side?`, `parts?`, `chapter?`) | `accepted`; or `failed` and `not_saved` |
+| `get_render` | `narration_id` | Title, url and every point with its `st_` id (no file contents) |
+| `get_step` | `narration_id`, `step_id` | One point's full text, for copying exact text |
+| `update_step` | `narration_id`, `step_id`, and only the fields that change: `say?`, `chapter?`, `markdown?`, `edits?` (exact replacements), `exclude_from_video?`, `parts?`, `file?`, `lines?`, `starts?`, `ends?`, `side?` | The point, and the changed lines for markdown. Refused changes save nothing |
+| `remove_steps` | `narration_id`, `step_ids` | Removed points, or `errors` |
 
-Edits keep the render's ID and link. Earlier versions are kept and can be viewed from the `v2` menu in
-the dashboard. Copy a render ID from the dashboard and ask your agent to change that document.
+A point keeps its id and position when it is updated. Changing `say` makes its voice again.
 
-Every diagram and chart is rendered in headless Chromium before saving. One error rejects the whole
-render. A pass does not guarantee that a diagram is readable or a chart is correct.
+## PDF and markdown download
 
-## PDF download
-
-Open any render and press the download button in the top bar. The PDF is A4 and keeps the dark theme.
-Wide diagrams are scaled down to fit the page.
+Open a markdown card in the player and press the download button in the top bar. The PDF is A4 and keeps the
+dark or light theme. A card taller than one page continues onto new pages.
 
 ## Narrator
 
@@ -61,15 +63,7 @@ An agent can narrate code: a voiced walk-through that plays in the browser, with
 line by line. Narrations work for a feature (files on disk now), a commit (`base=<sha>^`, `ref=<sha>`)
 or uncommitted changes (`base=HEAD`, with a before and after diff).
 
-| Tool | Inputs | Result |
-|---|---|---|
-| `start_narration` | `session_id`, `title`, `root`, `base?`, `ref?` | `narration_id`, `url` |
-| `add_steps` | `narration_id`, `steps` (1 to 5 per call, any number in total: `say`, `file?`, `lines?`, `starts?`, `ends?`, `side?`, `chapter?`) | `accepted`; or `failed` and `not_saved` |
-| `get_narration` | `narration_id` | Title and steps (no file contents) |
-
-Documents and narrations share a session: call `start_session` once, then use `render` for things to
-read and the narration tools for walk-throughs. They share one numbering, appear in the same sidebar,
-history and search, and `[` `]` move through both. A narration's points are in the right column, beside
+Renders share a session: call `start_session` once, then use `start_render` for everything. They share one numbering, appear in the same sidebar, history and search, and `[` `]` move through them. A narration's points are in the right column, beside
 History. The bar under the caption shows the current point; click or drag it to move within that point. A new item opens by itself while the page is following; pressing Play stops that, and a
 button offers anything new.
 
@@ -94,16 +88,17 @@ research project) on the port that `TTS_URL` points to:
 
 | Variable | Default |
 |---|---|
-| `AGENT_RENDERER_ROOTS` | `~/Documents` (folders, separated by `:`, that narrations may read) |
+| `AGENT_RENDERER_ROOTS` | `/`, the whole computer (set folders, separated by `:`, to limit what narrations may read) |
 | `TTS_URL` | `http://localhost:8001/tts` |
 
 If the voice server is down, the narration still works: its points are marked "Voice unavailable"
 and the page does not advance past them. Audio is cached in `audio/` next to the database.
 
-Security: a narration can read any text file under `root` that is inside `AGENT_RENDERER_ROOTS`,
-except `.git` data, secret and key files (for example `.env`, `*.pem`, `id_rsa*`), binary files and
-files over 1 MB. Anything a local process can reach through the server is readable by it, so keep
-`AGENT_RENDERER_ROOTS` to folders you are happy to share with the agents you connect.
+Security: by default a narration can read any text file the server's user can read, except `.git`
+data, files whose names look like secrets or keys (for example `.env`, `*.pem`, `id_rsa*`), binary
+files and files over 1 MB. That name list does not catch every file holding a password or token.
+There is no login, so **every device that can reach the server has this access**. To limit it, set
+`AGENT_RENDERER_ROOTS` to the folders you are happy to share.
 
 ## Settings and data
 
@@ -116,10 +111,12 @@ The server listens on this computer only and has **no authentication**: any loca
 and write renders, so do not send secrets. There is no delete button; remove the database file
 (with the server stopped) to clear history.
 
+Renders saved by older versions are kept in the database and moved to narrations when the server starts:
+each becomes a one-card narration with its latest content. Old links to them redirect to the new address.
+
 ## Test
 
 ```bash
-.venv/bin/python tests/test_render.py
 .venv/bin/python tests/test_narration.py
 ```
 

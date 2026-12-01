@@ -1,5 +1,24 @@
 import { toast } from 'sonner'
+import type { NarrationDetail, NarrationStep } from '@/lib/narration'
 import type { Mode } from '@/render/theme'
+
+import { cardScreens, isLongScreens } from '@/lib/cardScreens'
+
+/** The viewer's choice: is this markdown card in the MP4? */
+export async function setInVideo(narrationId: string, stepId: string, include: boolean) {
+  const res = await fetch(`/api/narrations/${encodeURIComponent(narrationId)}/steps/${encodeURIComponent(stepId)}/video?include=${include ? 1 : 0}`, { method: 'POST' })
+  if (!res.ok) throw new Error(`Request failed (${res.status})`)
+}
+
+/** Long markdown cards that the next video would include, with their screen counts. */
+export async function longCardsInVideo(narrationId: string): Promise<{ step: NarrationStep; screens: number }[]> {
+  const res = await fetch(`/api/narrations/${encodeURIComponent(narrationId)}`)
+  if (!res.ok) return []
+  const detail: NarrationDetail = await res.json()
+  const cards = detail.steps.filter((step) => step.file_id === null && step.markdown !== null && !step.exclude_from_video)
+  const screens = await Promise.all(cards.map((step) => cardScreens(step.id, step.markdown!).catch(() => 1)))
+  return cards.map((step, i) => ({ step, screens: screens[i] })).filter((card) => isLongScreens(card.screens))
+}
 
 type Status = { state: 'none' | 'waiting' | 'running' | 'done' | 'error'; progress?: number; error?: string | null }
 

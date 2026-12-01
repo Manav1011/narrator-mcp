@@ -96,7 +96,7 @@ def apply_edits(markdown: str, edits: list) -> str:
         count = markdown.count(old)
         if count == 0:
             raise EditError(
-                f"Edit {i}: old_text was not found. Read the document again with get_render and copy the "
+                f"Edit {i}: old_text was not found. Read the point again with get_step and copy the "
                 "text exactly, without the line numbers."
             )
         if count > 1 and not edit.replace_all:

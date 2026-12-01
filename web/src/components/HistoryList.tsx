@@ -3,10 +3,10 @@ import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { byDay, pad, time } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import type { Item } from '@/lib/data'
+import type { NarrationSummary } from '@/lib/narration'
 import { CopyId } from './CopyId'
 
-type Props = { renders: Item[]; currentId?: string; unread: Set<string>; onOpen: (r: Item) => void }
+type Props = { renders: NarrationSummary[]; currentId?: string; unread: Set<string>; onOpen: (r: NarrationSummary) => void }
 
 export function HistoryList({ renders, currentId, unread, onOpen }: Props) {
   if (!renders.length) return <p className="p-4 text-sm text-muted-foreground">No renders yet.</p>
@@ -34,20 +34,17 @@ export function HistoryList({ renders, currentId, unread, onOpen }: Props) {
                   <span className="flex items-center gap-1.5">
                     {unread.has(r.id) && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Unread" />}
                     <span className="font-mono text-[11px] text-muted-foreground">#{pad(r.number)}</span>
-                    {r.kind === 'narration' && <Play className="size-3 shrink-0 text-muted-foreground" aria-label="Narration" />}
+                    <Play className="size-3 shrink-0 text-muted-foreground" aria-label="Narration" />
                     <span className="min-w-0 flex-1 truncate text-xs text-foreground">{r.title}</span>
                     {r.id === latestId && <Badge variant="outline" className="px-1.5 py-0 text-[10px]">Latest</Badge>}
                   </span>
                 </button>
                 <div className="flex items-center px-1 pb-0.5 [&_button]:text-[11px]">
                   <span className="px-1 text-[11px] text-muted-foreground">{time(r.created_at)}</span>
-                  <CopyId id={r.id} label={r.kind === 'narration' ? 'Narration ID' : 'Render ID'} />
-                  {r.kind === 'narration' && (
-                    <span className="ml-auto pr-1 text-[11px] whitespace-nowrap text-muted-foreground">
-                      {r.step_count} {r.step_count === 1 ? 'point' : 'points'}
-                    </span>
-                  )}
-                  {r.version > 1 && <span className="ml-auto pr-1 font-mono text-xs text-muted-foreground">v{r.version}</span>}
+                  <CopyId id={r.id} label="Narration ID" />
+                  <span className="ml-auto pr-1 text-[11px] whitespace-nowrap text-muted-foreground">
+                    {r.step_count} {r.step_count === 1 ? 'point' : 'points'}
+                  </span>
                 </div>
               </li>
             ))}

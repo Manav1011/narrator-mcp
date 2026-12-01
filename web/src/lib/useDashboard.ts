@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { getJson, readKey, type Item, type Session, type Summary } from './data'
+import { getJson, type Session } from './data'
 import type { NarrationSummary } from './narration'
 import { load, save } from './storage'
 
@@ -7,13 +7,11 @@ import { load, save } from './storage'
 export type Follow = string | null
 export type Route = { sessionId?: string; itemId?: string }
 
-export const isNarration = (id?: string) => !!id?.startsWith('n_')
-
 export const pathFor = (r: Route) =>
-  !r.sessionId ? '/' : r.itemId ? `/s/${r.sessionId}/${isNarration(r.itemId) ? 'n' : 'r'}/${r.itemId}` : `/s/${r.sessionId}`
+  !r.sessionId ? '/' : r.itemId ? `/s/${r.sessionId}/n/${r.itemId}` : `/s/${r.sessionId}`
 
 function parsePath(path: string): Route {
-  const m = path.match(/^\/s\/([^/]+)(?:\/[rn]\/([^/]+))?\/?$/)
+  const m = path.match(/^\/s\/([^/]+)(?:\/n\/([^/]+))?\/?$/)
   return m ? { sessionId: m[1], itemId: m[2] } : {}
 }
 
@@ -27,7 +25,7 @@ const readLocation = (): Nav => {
 }
 
 export function useDashboard() {
-  const [data, setData] = useState<{ sessions: Session[]; items: Item[] } | null>(null)
+  const [data, setData] = useState<{ sessions: Session[]; items: NarrationSummary[] } | null>(null)
   // bumped on every live event; the narration player refetches on it
   const [tick, setTick] = useState(0)
   const [connected, setConnected] = useState(true)
@@ -42,16 +40,11 @@ export function useDashboard() {
   const refresh = useCallback(async () => {
     const request = ++latestRequest.current
     try {
-      const [renders, sessions, narrations] = await Promise.all([
-        getJson<Summary[]>('/api/renders'),
+      const [sessions, items] = await Promise.all([
         getJson<Session[]>('/api/sessions'),
-        getJson<NarrationSummary[]>('/api/narrations'),
+        getJson<NarrationSummary[]>('/api/narrations'), // newest first
       ])
       if (request !== latestRequest.current) return // ignore stale replies
-      const items: Item[] = [
-        ...renders.map((r) => ({ ...r, kind: 'render' as const })),
-        ...narrations.map((n) => ({ ...n, version: 1, kind: 'narration' as const })),
-      ].sort((x, y) => y.created_at.localeCompare(x.created_at)) // newest first
       setData({ sessions, items })
       setConnected(true)
     } catch {
@@ -105,8 +98,8 @@ export function useDashboard() {
     if (!items) return
     const current = items.find((r) => r.id === nav.route.itemId)
     setRead((old) => {
-      if (!old) return new Set(items.map(readKey)) // first visit: nothing is unread
-      return current && !old.has(readKey(current)) ? new Set(old).add(readKey(current)) : old
+      if (!old) return new Set(items.map((r) => r.id)) // first visit: nothing is unread
+      return current && !old.has(current.id) ? new Set(old).add(current.id) : old
     })
   }, [items, nav.route.itemId])
   useEffect(() => {
@@ -114,7 +107,7 @@ export function useDashboard() {
   }, [read])
 
   const unread = useMemo(
-    () => new Set((items ?? []).filter((r) => read && !read.has(readKey(r))).map((r) => r.id)),
+    () => new Set((items ?? []).filter((r) => read && !read.has(r.id)).map((r) => r.id)),
     [items, read],
   )
 
@@ -123,7 +116,7 @@ export function useDashboard() {
     [go, latestOf],
   )
   const openItem = useCallback(
-    (r: Summary) =>
+    (r: NarrationSummary) =>
       go({ sessionId: r.session_id, itemId: r.id }, latestOf(r.session_id)?.id === r.id ? r.session_id : null),
     [go, latestOf],
   )

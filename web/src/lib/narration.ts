@@ -8,7 +8,7 @@ export type NarrationPart = { say: string; start: number; end: number }
 export type NarrationStep = {
   id: string; say: string; markdown: string | null; parts: NarrationPart[] | null; chapter: string | null; side: 'new' | 'old' | null; file_id: number | null
   start: number | null; end: number | null; audio: 'pending' | 'ready' | 'failed'; duration: number | null
-  position: number; rev: number
+  position: number; rev: number; exclude_from_video: boolean
 }
 export type DiffRow = { op: ' ' | '+' | '-'; old: number | null; new: number | null }
 export type NarrationFile = {
@@ -16,16 +16,31 @@ export type NarrationFile = {
 }
 export type NarrationDetail = {
   id: string; session_id: string; number: number; title: string; created_at: string
-  rev: number; steps: NarrationStep[]; files: Pick<NarrationFile, 'id' | 'path' | 'display'>[]; compare: boolean
+  rev: number; ids: string[]; steps: NarrationStep[]; files: Pick<NarrationFile, 'id' | 'path' | 'display'>[]; compare: boolean
 }
 
-/** Adds a reply holding only changed steps to what is already loaded. Replies may arrive out of order. */
+/** Adds a reply holding only changed steps to what is already loaded, and drops removed ones.
+ * Replies may arrive out of order: the newest one says which steps exist. */
 export function mergeDetail(old: NarrationDetail | null, next: NarrationDetail): NarrationDetail {
   if (!old) return next
   const steps = new Map(old.steps.map((s) => [s.id, s]))
   for (const s of next.steps) if (s.rev >= (steps.get(s.id)?.rev ?? -1)) steps.set(s.id, s)
-  return { ...(next.rev >= old.rev ? next : old), steps: [...steps.values()].sort((a, b) => a.position - b.position) }
+  const newest = next.rev >= old.rev ? next : old
+  const exists = new Set(newest.ids)
+  return { ...newest, steps: [...steps.values()].filter((s) => exists.has(s.id)).sort((a, b) => a.position - b.position) }
 }
+
+/** Where the reader is after steps were removed: on the same step, or on the one that took its place. */
+export function placeAfterRemoval(old: { id: string }[], next: { id: string }[], index: number) {
+  const same = next.findIndex((s) => s.id === old[index]?.id)
+  if (same >= 0) return same
+  const exists = new Set(next.map((s) => s.id))
+  const before = old.slice(0, index).filter((s) => exists.has(s.id)).length
+  return Math.max(0, Math.min(next.length - 1, before))
+}
+
+/** A whole render's markdown without its leading "# title" line, which the page shows as its heading. */
+export const bodyOf = (markdown: string) => markdown.replace(/^# [^\n]*\n+/, '')
 
 export const audioUrl = (nid: string, stepId: string) =>
   `/api/narrations/${encodeURIComponent(nid)}/steps/${encodeURIComponent(stepId)}/audio`

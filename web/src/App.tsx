@@ -1,28 +1,17 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
-import { DocumentView } from '@/components/DocumentView'
 import { HistoryList } from '@/components/HistoryList'
-import { NarrationPlayer } from '@/components/NarrationPlayer'
+import { RenderView } from '@/components/RenderView'
 import { SearchPalette } from '@/components/SearchPalette'
 import { SessionsSidebar } from '@/components/SessionsSidebar'
 import { DocumentSkeleton, Message, NoSessions } from '@/components/States'
 import { TopBar } from '@/components/TopBar'
+import { useMediaQuery } from '@/lib/useMediaQuery'
 import { useStored } from '@/lib/storage'
 import type { Mode } from '@/render/theme'
-import { isNarration, useDashboard } from '@/lib/useDashboard'
-
-function useMediaQuery(query: string) {
-  return useSyncExternalStore(
-    (onChange) => {
-      const m = matchMedia(query)
-      m.addEventListener('change', onChange)
-      return () => m.removeEventListener('change', onChange)
-    },
-    () => matchMedia(query).matches,
-  )
-}
+import { useDashboard } from '@/lib/useDashboard'
 
 export default function App() {
   const dash = useDashboard()
@@ -34,11 +23,9 @@ export default function App() {
   // one colour mode for the whole site, toggled from the top bar
   const [mode, setMode] = useStored<Mode>('mode', 'dark')
   useEffect(() => { document.documentElement.classList.toggle('dark', mode === 'dark') }, [mode])
-  // an earlier version being viewed; it applies only to the render it was picked on
-  const [picked, setPicked] = useState<{ renderId: string; version: number }>()
   const wide = useMediaQuery('(min-width: 1100px)')
-  // while a narration is open the right column also holds its points; the player draws them into this slot
-  const narrating = isNarration(route.itemId)
+  // while a render is open the right column also holds its points; the player draws them into this slot
+  const narrating = !!route.itemId
   const [panelTab, setPanelTab] = useState<'points' | 'history'>('points')
   const [pointsSlot, setPointsSlot] = useState<HTMLDivElement | null>(null)
 
@@ -46,8 +33,7 @@ export default function App() {
   const renders = data?.items.filter((r) => r.session_id === route.sessionId) ?? [] // newest first
   const index = renders.findIndex((r) => r.id === route.itemId)
   const current = renders[index]
-  const oldVersion = picked && picked.renderId === current?.id ? picked.version : undefined
-  useEffect(() => (setPicked(undefined), setPanelTab('points')), [route.itemId])
+  useEffect(() => setPanelTab('points'), [route.itemId])
   const older = index >= 0 ? renders[index + 1] : undefined
   const newer = index > 0 ? renders[index - 1] : undefined
   // Latest is available when we are behind, or when following is paused or covers all sessions
@@ -106,25 +92,16 @@ export default function App() {
     <NoSessions />
   ) : route.sessionId && !session ? (
     <Message title="Session not found">This link does not match a saved session. Pick one from the list.</Message>
-  ) : narrating && session ? (
-    <NarrationPlayer
+  ) : route.itemId && session ? (
+    <RenderView
       key={route.itemId}
-      narrationId={route.itemId!}
+      narrationId={route.itemId}
       sessionId={session.id}
       sessionName={session.name}
       tick={tick}
       mode={mode}
       pointsSlot={pointsSlot}
       onStart={pauseFollow}
-    />
-  ) : route.itemId && session ? (
-    <DocumentView
-      renderId={route.itemId}
-      sessionId={session.id}
-      sessionName={session.name}
-      latestVersion={current?.version}
-      oldVersion={oldVersion}
-      mode={mode}
     />
   ) : session ? (
     <Message title="No renders yet">This session has not rendered anything. New renders appear here.</Message>
@@ -146,8 +123,6 @@ export default function App() {
           current={current}
           position={renders.length - index}
           total={renders.length}
-          oldVersion={oldVersion}
-          onVersion={(version) => setPicked(version ? { renderId: current!.id, version } : undefined)}
           onOlder={older && (() => openItem(older))}
           onNewer={newer && (() => openItem(newer))}
           onLatest={latest && goLatest}
@@ -160,12 +135,6 @@ export default function App() {
             Server disconnected. Reconnecting…
           </p>
         )}
-        {oldVersion && (
-          <div role="status" className="flex items-center justify-between gap-3 border-b bg-card px-4 py-2 text-sm">
-            <span>Viewing version {oldVersion} of {current!.version}</span>
-            <Button size="sm" variant="outline" onClick={() => setPicked(undefined)}>Back to latest version</Button>
-          </div>
-        )}
         <div className="flex min-h-0 flex-1">
           <div className="relative min-w-0 flex-1">
             {content}
@@ -175,7 +144,7 @@ export default function App() {
                 className={`absolute left-1/2 z-20 -translate-x-1/2 shadow-lg ${narrating ? 'top-3' : 'bottom-5'}`}
                 onClick={() => openItem(missed)}
               >
-                {missed.kind === 'narration' ? 'New narration' : missed.version > 1 ? 'Updated render' : 'New render'}
+                New render
               </Button>
             )}
           </div>

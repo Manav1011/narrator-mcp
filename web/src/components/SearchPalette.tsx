@@ -26,7 +26,7 @@ export function SearchPalette({ dash, open, onOpenChange }: Props) {
           {data?.items.map((r) => (
             <CommandItem key={r.id} value={r.id} keywords={[r.title]} onSelect={pick(() => openItem(r))}>
               <span className="font-mono text-xs text-muted-foreground">#{pad(r.number)}</span>
-              {r.kind === 'narration' && <Play className="size-3" aria-label="Narration" />}
+              <Play className="size-3" aria-label="Narration" />
               <span className="truncate">{r.title}</span>
               <span className="ml-auto max-w-40 truncate text-xs text-muted-foreground">{names.get(r.session_id)}</span>
             </CommandItem>

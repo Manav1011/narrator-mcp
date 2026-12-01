@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import type { FullRender } from '@/lib/data'
+import type { Doc } from '@/lib/data'
 import { pad } from '@/lib/format'
 import { mountVisuals, toHtml } from '@/render'
 import type { Mode } from '@/render/theme'
@@ -26,7 +26,7 @@ function Body({ markdown, mode, onLayout }: { markdown: string; mode: Mode; onLa
 }
 
 /** The document itself, shared by the dashboard and the PDF page. */
-export function Article({ doc, sessionName, mode = 'dark', onLayout }: { doc: FullRender; sessionName: string; mode?: Mode; onLayout?: OnLayout }) {
+export function Article({ doc, sessionName, mode = 'dark', onLayout }: { doc: Doc; sessionName: string; mode?: Mode; onLayout?: OnLayout }) {
   return (
     <article className={mode === 'light' ? 'doc light' : 'doc'}>
       <div className="band">
@@ -34,9 +34,7 @@ export function Article({ doc, sessionName, mode = 'dark', onLayout }: { doc: Fu
         <small>{sessionName}</small>
       </div>
       <div className="doc-main">
-        {doc.section && <p className="eyebrow">{doc.section}</p>}
         <h1 className="doc-title">{doc.title}</h1>
-        {doc.subtitle && <p className="subtitle">{doc.subtitle}</p>}
         <hr className="head-rule" />
         <Body markdown={doc.markdown} mode={mode} onLayout={onLayout} />
       </div>

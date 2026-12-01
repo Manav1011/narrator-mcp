@@ -75,8 +75,8 @@ export function SessionsSidebar({ dash, onSearch }: { dash: Dashboard; onSearch:
                             <span className="flex justify-between gap-1 text-[11px] font-normal text-muted-foreground">
                               <span className="truncate">
                                 {s.agent ?? 'Agent'} · {s.narration_count > 0
-                                  ? `${s.render_count + s.narration_count} items` // both kinds; the longer wording gets cut off
-                                  : `${s.render_count} ${s.render_count === 1 ? 'render' : 'renders'}`}
+                                  ? `${s.narration_count} items` // the longer wording gets cut off
+                                  : '0 renders'}
                               </span>
                               <span className="shrink-0">{time(s.last_activity)}</span>
                             </span>
@@ -87,7 +87,7 @@ export function SessionsSidebar({ dash, onSearch }: { dash: Dashboard; onSearch:
                     </div>
                     {open && (
                       <SidebarMenuSub aria-label={`Renders in ${s.name}`} className="mr-0 ml-2 gap-0 pr-0 pl-1.5">
-                        {s.render_count === 0 && s.narration_count === 0 && <li className="px-2 py-1 text-xs text-muted-foreground">No renders yet.</li>}
+                        {s.narration_count === 0 && <li className="px-2 py-1 text-xs text-muted-foreground">No renders yet.</li>}
                         {data.items.filter((r) => r.session_id === s.id).map((r) => (
                           <SidebarMenuSubItem key={r.id}>
                             <SidebarMenuSubButton asChild isActive={route.itemId === r.id}>
@@ -99,7 +99,7 @@ export function SessionsSidebar({ dash, onSearch }: { dash: Dashboard; onSearch:
                                 className="w-full gap-1.5 text-left text-xs data-[active=true]:text-foreground"
                               >
                                 <span className="shrink-0 font-mono text-[11px] text-muted-foreground">#{pad(r.number)}</span>
-                                {r.kind === 'narration' && <Play className="size-3 shrink-0 text-muted-foreground" aria-label="Narration" />}
+                                <Play className="size-3 shrink-0 text-muted-foreground" aria-label="Narration" />
                                 <span className="min-w-0 flex-1 truncate">{r.title}</span>
                                 {unread.has(r.id) && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Unread" />}
                               </button>

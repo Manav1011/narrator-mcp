@@ -27,13 +27,13 @@ CREATE TABLE IF NOT EXISTS narration_steps(
   id TEXT PRIMARY KEY, narration_id TEXT NOT NULL REFERENCES narrations(id), position INTEGER NOT NULL,
   say TEXT NOT NULL, markdown TEXT, parts TEXT, file_id INTEGER REFERENCES narration_files(id), start INTEGER, end INTEGER,
   starts TEXT, side TEXT, chapter TEXT, audio TEXT NOT NULL DEFAULT 'pending', duration REAL,
-  rev INTEGER NOT NULL DEFAULT 0,
+  rev INTEGER NOT NULL DEFAULT 0, exclude_from_video INTEGER NOT NULL DEFAULT 0, ends TEXT,
   UNIQUE(narration_id, position));
+CREATE TABLE IF NOT EXISTS render_moves(
+  render_id TEXT PRIMARY KEY, narration_id TEXT NOT NULL REFERENCES narrations(id));
 """
 # columns added after the first release; older databases get them on startup
 ADDED_COLUMNS = {"version": "INTEGER NOT NULL DEFAULT 1", "updated_at": "TEXT"}
-SUMMARY = "id, session_id, number, title, created_at, version"
-CONTENT = "title, subtitle, section, markdown, updated_at"
 
 
 def _now() -> str:
@@ -60,6 +60,10 @@ class DB:
             for column in ("markdown", "parts"):
                 if column not in {row["name"] for row in con.execute("PRAGMA table_info(narration_steps)")}:
                     con.execute(f"ALTER TABLE narration_steps ADD COLUMN {column} TEXT")
+            if "exclude_from_video" not in {row["name"] for row in con.execute("PRAGMA table_info(narration_steps)")}:
+                con.execute("ALTER TABLE narration_steps ADD COLUMN exclude_from_video INTEGER NOT NULL DEFAULT 0")
+            if "ends" not in {row["name"] for row in con.execute("PRAGMA table_info(narration_steps)")}:
+                con.execute("ALTER TABLE narration_steps ADD COLUMN ends TEXT")
             for table in ("narrations", "narration_steps"):  # rev: lets the page fetch only what changed
                 if "rev" not in {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}:
                     con.execute(f"ALTER TABLE {table} ADD COLUMN rev INTEGER NOT NULL DEFAULT 0")
@@ -71,6 +75,7 @@ class DB:
                 con.execute("UPDATE narrations SET number=? WHERE id=?",
                             (self._next_number(con, row["session_id"]), row["id"]))
             con.execute("COMMIT")
+            self._move_renders(con)
         path.chmod(0o600)
 
     def _connect(self) -> sqlite3.Connection:
@@ -87,6 +92,29 @@ class DB:
             "UNION ALL SELECT number FROM narrations WHERE session_id=?)", (sid, sid)
         ).fetchone()[0]
 
+    def _move_renders(self, con) -> None:
+        """Each old render becomes a narration of one markdown card: its latest content, the same number and
+        session. A render already moved is skipped, so this is safe on every start. The renders rows are kept."""
+        for r in con.execute(
+            "SELECT * FROM renders WHERE id NOT IN (SELECT render_id FROM render_moves) ORDER BY created_at"
+        ).fetchall():
+            nid, title = _id("n"), r["title"]
+            markdown = f"*{r['subtitle']}*\n\n{r['markdown']}" if r["subtitle"] else r["markdown"]
+            say = (title if title.endswith((".", "!", "?")) else title + ".")[:600]
+            con.execute("BEGIN IMMEDIATE")
+            con.execute(
+                "INSERT INTO narrations(id, session_id, title, root, base, ref, status, created_at, updated_at, number, rev) "
+                "VALUES(?,?,?,'',NULL,NULL,'open',?,?,?,0)",
+                (nid, r["session_id"], title, r["created_at"], r["updated_at"] or r["created_at"], r["number"]),
+            )
+            con.execute(
+                "INSERT INTO narration_steps(id, narration_id, position, say, markdown, audio, rev, exclude_from_video) "
+                "VALUES(?,?,1,?,?,'pending',0,0)",
+                (_id("st"), nid, say, markdown),
+            )
+            con.execute("INSERT INTO render_moves(render_id, narration_id) VALUES(?,?)", (r["id"], nid))
+            con.execute("COMMIT")
+
     def _all(self, sql: str, *args) -> list[dict]:
         with closing(self._connect()) as con:
             return [dict(r) for r in con.execute(sql, args)]
@@ -99,68 +127,13 @@ class DB:
     def has_session(self, sid: str) -> bool:
         return bool(self._all("SELECT 1 FROM sessions WHERE id=?", sid))
 
-    def add_render(self, sid: str, title: str, subtitle, section, markdown: str) -> dict:
-        rid = _id("r")
-        with closing(self._connect()) as con:
-            con.execute("BEGIN IMMEDIATE")  # number is assigned inside the write lock
-            number = self._next_number(con, sid)
-            created = _now()
-            con.execute(
-                "INSERT INTO renders(id, session_id, number, title, subtitle, section, markdown, created_at) "
-                "VALUES(?,?,?,?,?,?,?,?)",
-                (rid, sid, number, title, subtitle, section, markdown, created),
-            )
-            con.execute("COMMIT")
-        return {"id": rid, "session_id": sid, "number": number, "title": title, "created_at": created, "version": 1}
-
     def sessions(self) -> list[dict]:
-        # subqueries, not joins: joining renders and narrations would multiply the counts
         return self._all(
             "SELECT s.*, "
-            "(SELECT COUNT(*) FROM renders r WHERE r.session_id=s.id) AS render_count, "
             "(SELECT COUNT(*) FROM narrations n WHERE n.session_id=s.id) AS narration_count, "
-            "MAX(s.created_at, "
-            "COALESCE((SELECT MAX(COALESCE(r.updated_at, r.created_at)) FROM renders r WHERE r.session_id=s.id), ''), "
-            "COALESCE((SELECT MAX(n.updated_at) FROM narrations n WHERE n.session_id=s.id), '')) AS last_activity "
-            "FROM sessions s ORDER BY last_activity DESC"
+            "MAX(s.created_at, COALESCE((SELECT MAX(n.updated_at) FROM narrations n WHERE n.session_id=s.id), '')) "
+            "AS last_activity FROM sessions s ORDER BY last_activity DESC"
         )
-
-    def session_renders(self, sid: str) -> list[dict]:
-        return self._all(f"SELECT {SUMMARY} FROM renders WHERE session_id=? ORDER BY number DESC", sid)
-
-    def all_renders(self) -> list[dict]:
-        return self._all(f"SELECT {SUMMARY} FROM renders ORDER BY created_at DESC")
-
-    def render(self, rid: str, version: int | None = None) -> dict | None:
-        """The latest content, or an earlier version of it. latest_version is always included."""
-        rows = self._all("SELECT * FROM renders WHERE id=?", rid)
-        if not rows:
-            return None
-        row = {**rows[0], "latest_version": rows[0]["version"]}
-        if version is None or version == row["version"]:
-            return row
-        old = self._all(f"SELECT {CONTENT} FROM render_versions WHERE render_id=? AND version=?", rid, version)
-        return {**row, **old[0], "version": version} if old else None
-
-    def update_render(self, rid: str, expected_version: int, title: str, subtitle, section, markdown: str) -> dict:
-        """Archives the current content and saves the new one in a single transaction."""
-        with closing(self._connect()) as con:
-            con.execute("BEGIN IMMEDIATE")
-            archived = con.execute(
-                f"INSERT INTO render_versions(render_id, version, {CONTENT}) "
-                f"SELECT id, version, {CONTENT} FROM renders WHERE id=? AND version=?",
-                (rid, expected_version),
-            ).rowcount
-            if archived != 1:
-                con.execute("ROLLBACK")
-                raise RuntimeError("The render changed while it was being updated.")
-            con.execute(
-                "UPDATE renders SET title=?, subtitle=?, section=?, markdown=?, version=version+1, updated_at=? "
-                "WHERE id=?",
-                (title, subtitle, section, markdown, _now(), rid),
-            )
-            con.execute("COMMIT")
-        return self.render(rid)
 
     # Narrations never close. Step positions and revisions are assigned inside BEGIN IMMEDIATE; callers also
     # serialise them with the Narrator lock.
@@ -187,6 +160,13 @@ class DB:
             f"SELECT n.id, n.session_id, n.number, n.title, n.created_at, {self.NARRATION_COUNT} "
             "FROM narrations n ORDER BY n.created_at DESC"
         )
+
+    def moved_render(self, rid: str) -> dict | None:
+        """Where an old render now lives: its narration and that narration's session."""
+        rows = self._all(
+            "SELECT m.narration_id, n.session_id FROM render_moves m JOIN narrations n ON n.id=m.narration_id "
+            "WHERE m.render_id=?", rid)
+        return rows[0] if rows else None
 
     def narration_files(self, nid: str) -> list[dict]:
         return self._all("SELECT * FROM narration_files WHERE narration_id=? ORDER BY id", nid)
@@ -241,16 +221,71 @@ class DB:
                 ids.append(sid)
                 file_id = None if step["path"] is None else file_ids.get(step["path"]) or self._file_id(con, nid, step["path"])
                 con.execute(
-                    "INSERT INTO narration_steps(id, narration_id, position, say, markdown, parts, file_id, start, end, starts, side, chapter, audio, rev) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)",
+                    "INSERT INTO narration_steps(id, narration_id, position, say, markdown, parts, file_id, start, end, starts, side, chapter, audio, rev, exclude_from_video, ends) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)",
                     (sid, nid, position, step["say"], step.get("markdown"), step.get("parts"), file_id, step["start"], step["end"],
-                     step.get("starts"), step["side"], step["chapter"], rev),
+                     step.get("starts"), step["side"], step["chapter"], rev, int(step.get("exclude_from_video", False)), step.get("ends")),
                 )
             con.execute("COMMIT")
         return ids
 
+    def update_narration_step(self, nid: str, step_id: str, row: dict, snapshots: dict[str, tuple], reset_voice: bool) -> None:
+        """Replaces one point's content in place (same id and position). Saves new file snapshots in the same transaction."""
+        with closing(self._connect()) as con:
+            con.execute("BEGIN IMMEDIATE")
+            file_ids = {}
+            for path, (old_text, new_text) in snapshots.items():
+                file_ids[path] = con.execute(
+                    "INSERT INTO narration_files(narration_id, path, old_text, new_text) VALUES(?,?,?,?)",
+                    (nid, path, old_text, new_text),
+                ).lastrowid
+            file_id = None if row["path"] is None else file_ids.get(row["path"]) or self._file_id(con, nid, row["path"])
+            rev = self._bump(con, nid)
+            con.execute(
+                "UPDATE narration_steps SET say=?, markdown=?, parts=?, file_id=?, start=?, end=?, starts=?, ends=?, side=?, "
+                "chapter=?, exclude_from_video=?, rev=?, audio=CASE WHEN ? THEN 'pending' ELSE audio END, "
+                "duration=CASE WHEN ? THEN NULL ELSE duration END WHERE id=? AND narration_id=?",
+                (row["say"], row.get("markdown"), row.get("parts"), file_id, row["start"], row["end"], row.get("starts"),
+                 row.get("ends"), row["side"], row["chapter"], int(row.get("exclude_from_video", False)), rev,
+                 int(reset_voice), int(reset_voice), step_id, nid),
+            )
+            con.execute("COMMIT")
+
+    def set_step_exclude(self, nid: str, step_id: str, exclude: bool) -> None:
+        with closing(self._connect()) as con:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("UPDATE narration_steps SET exclude_from_video=?, rev=? WHERE id=? AND narration_id=?",
+                        (int(exclude), self._bump(con, nid), step_id, nid))
+            con.execute("COMMIT")
+
     def _file_id(self, con, nid: str, path: str) -> int:
         return con.execute("SELECT id FROM narration_files WHERE narration_id=? AND path=?", (nid, path)).fetchone()[0]
+
+    def remove_narration_steps(self, nid: str, step_ids: set[str]) -> None:
+        """Deletes steps in one transaction. The rest keep positions 1..n and every chapter keeps its heading."""
+        with closing(self._connect()) as con:
+            con.execute("BEGIN IMMEDIATE")
+            rows = con.execute(
+                "SELECT id, position, chapter FROM narration_steps WHERE narration_id=? ORDER BY position", (nid,)
+            ).fetchall()
+            rev = self._bump(con, nid)
+            con.executemany("DELETE FROM narration_steps WHERE id=?", [(i,) for i in step_ids])
+            heading, position = None, 0
+            for row in rows:
+                if row["id"] in step_ids:
+                    heading = row["chapter"] or heading  # a removed chapter start passes its name on
+                    continue
+                position += 1
+                chapter, heading = row["chapter"] or heading, None
+                if position != row["position"] or chapter != row["chapter"]:
+                    # in ascending order each step moves into a free place; rev makes open pages fetch it again
+                    con.execute("UPDATE narration_steps SET position=?, chapter=?, rev=? WHERE id=?",
+                                (position, chapter, rev, row["id"]))
+            # a file no step points at any more is read afresh if it is added again
+            con.execute(
+                "DELETE FROM narration_files WHERE narration_id=? AND id NOT IN "
+                "(SELECT file_id FROM narration_steps WHERE narration_id=? AND file_id IS NOT NULL)", (nid, nid))
+            con.execute("COMMIT")
 
     def set_narration_audio(self, nid: str, step_id: str, audio: str, duration: float | None) -> None:
         with closing(self._connect()) as con:

@@ -14,9 +14,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+import editing
 import tts
 
-MAX_PER_CALL = 5  # per call only, so the viewer sees progress; a narration can have any number of steps
+MAX_PER_CALL = 20  # per call only, so the viewer sees progress; a narration can have any number of steps
+VIZ_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*(mermaid|vega-lite)\b", re.I | re.M)  # blocks the browser checks
+MAX_CALL_BYTES = 2 * 1024 * 1024  # the text (markdown, say, parts' say) of one call, in UTF-8 bytes
+CARD_FIELDS = {"say", "chapter", "markdown", "exclude_from_video"}  # what update_step may change on a markdown card
+CODE_FIELDS = {"say", "chapter", "parts", "file", "lines", "starts", "ends", "side"}  # and on a code point
 VOICE_AHEAD = 5  # the viewer's point and the next few are voiced before everything else
 MAX_PARTS = 10
 MAX_FILE_BYTES = 1024 * 1024
@@ -29,6 +34,10 @@ SECRET_NAMES = [
 
 class StepError(Exception):
     pass
+
+
+class CheckUnavailable(Exception):
+    """The markdown checker cannot run, so nothing can be saved."""
 
 
 class Part(BaseModel):
@@ -59,7 +68,10 @@ class Step(BaseModel):
         description="Code step only, instead of say: the highlight moves through these as the voice reads them",
     )
     markdown: str | None = Field(
-        None, max_length=20000, description="Markdown card only: shown on screen, same syntax as render"
+        None, description="Markdown card only: shown on screen, same syntax as render"
+    )
+    exclude_from_video: bool = Field(
+        False, description="Markdown card only: leave it and its voice out of the MP4 (for long cards). It still shows in the player and the PDF"
     )
     file: str | None = None
     lines: str | None = Field(
@@ -113,13 +125,13 @@ def check_parts(path: str, lines: list[str], parts: list[Part], start: int, end:
                 raise StepError(f"ends is needed because lines {part.lines!r} cover more than one line.")
         except StepError as error:
             raise StepError(f"part {number}: {error}") from None
-        checked.append({"say": sentence(part.say), "start": first, "end": last})
+        checked.append({"say": sentence(part.say), "start": first, "end": last, "starts": part.starts, "ends": part.ends})
     return checked
 
 
 def allowed_roots() -> list[str]:
     raw = os.environ.get("AGENT_RENDERER_ROOTS")
-    entries = raw.split(os.pathsep) if raw else [str(Path.home() / "Documents")]
+    entries = raw.split(os.pathsep) if raw else [os.sep]  # anywhere; the variable narrows it
     return [os.path.realpath(os.path.expanduser(e)) for e in entries if e.strip()]
 
 
@@ -161,9 +173,10 @@ def diff_rows(old: list[str], new: list[str]) -> list[dict]:
 
 
 class Narrator:
-    def __init__(self, db, publish, base_url: str, audio_dir: Path):
+    def __init__(self, db, publish, base_url: str, audio_dir: Path, check_markdown):
         self.db = db
         self.publish = publish
+        self.check_markdown = check_markdown  # async: markdown -> list of error dicts; raises CheckUnavailable
         self.base_url = base_url
         self.audio_dir = audio_dir
         self.lock = asyncio.Lock()  # one add_steps at a time
@@ -189,19 +202,23 @@ class Narrator:
         def fail(message):
             return {"ok": False, "error": message}
 
-        if "\0" in root or "\0" in (base or "") or "\0" in (ref or ""):
+        if "\0" in (root or "") or "\0" in (base or "") or "\0" in (ref or ""):
             return fail("root, base and ref must not contain NUL bytes.")
         if not self.db.has_session(session_id):
             return fail(f"Unknown session_id {session_id!r}. Call start_session first.")
         if not title or not title.strip() or len(title) > 200:
             return fail(f"title must be 1 to 200 characters, got {len(title)}.")
-        if not os.path.isabs(root):
-            return fail(f"root must be an absolute path: {root!r}")
-        real = os.path.realpath(root)
-        if not os.path.isdir(real):
-            return fail(f"root is not an existing folder: {root!r}")
-        if not any(inside(real, allowed) for allowed in allowed_roots()):
-            return fail(f"root {root!r} is outside the allowed folders (AGENT_RENDERER_ROOTS).")
+        real = ""  # no root: a markdown-only render, which has no code points
+        if root is not None:
+            if not os.path.isabs(root):
+                return fail(f"root must be an absolute path: {root!r}")
+            real = os.path.realpath(root)
+            if not os.path.isdir(real):
+                return fail(f"root is not an existing folder: {root!r}")
+            if not any(inside(real, allowed) for allowed in allowed_roots()):
+                return fail(f"root {root!r} is outside the allowed folders (AGENT_RENDERER_ROOTS).")
+        elif base is not None or ref is not None:
+            return fail("base and ref need a root: the folder of a git repository.")
         shas = {}
         if base is not None or ref is not None:
             if toplevel(real) is None:
@@ -233,11 +250,27 @@ class Narrator:
                 f"A narration can have any number. Send the first {MAX_PER_CALL} to {nid} now, then the rest in "
                 f"later calls, in order, until all {len(steps)} are saved."
             )
+        size = _call_bytes(steps)
+        if size > MAX_CALL_BYTES:
+            return fail(
+                f"Nothing was saved: this call has {size} bytes of text and a call takes at most "
+                f"{MAX_CALL_BYTES} bytes (2 MB). Split the points into more calls: send the first ones to {nid} "
+                "now, then the rest in later calls, in order."
+            )
         async with self.lock:
             narration = self.db.narration(nid)
             if not narration:
                 return fail(f"Unknown narration_id {nid!r}.")
             rows, snapshots, failed = await asyncio.to_thread(self._check_batch, narration, steps)
+            try:
+                card_failure = await self._check_cards(rows)
+            except CheckUnavailable as error:
+                return fail(f"{error} Nothing was saved.")
+            if card_failure is not None:  # rows[i] is steps[i]; keep only the file snapshots those rows use
+                rows = rows[: card_failure["index"]]
+                used = {row["path"] for row in rows}
+                snapshots = {path: value for path, value in snapshots.items() if path in used}
+                failed = card_failure
             accepted = []
             if rows:
                 accepted = self.db.add_narration_steps(nid, rows, snapshots)
@@ -260,6 +293,31 @@ class Narrator:
             }
         return {"ok": True, "accepted": accepted, "step_count": total, "url": self.url(narration["session_id"], nid)}
 
+    async def remove_steps(self, nid: str, step_ids: list[str]) -> dict:
+        """All or nothing: with one unknown id nothing is removed."""
+        def fail(message):
+            return {"ok": False, "removed": [], "errors": [message]}
+
+        if not step_ids:
+            return fail("Give at least 1 step id. get_render lists them.")
+        async with self.lock:
+            narration = self.db.narration(nid)
+            if not narration:
+                return fail(f"Unknown narration_id {nid!r}.")
+            have = {step["id"] for step in self.db.narration_steps(nid)}
+            unknown = [i for i in step_ids if i not in have]
+            if unknown:
+                return fail(f"Nothing was removed: {nid} has no point {', '.join(map(repr, unknown[:5]))}. "
+                            "Use get_render for the current ids.")
+            removed = list(dict.fromkeys(step_ids))
+            self.db.remove_narration_steps(nid, set(removed))
+        for step_id in removed:  # no voice is needed for them now
+            if self.waiting.pop(step_id, None):
+                self.queued.discard(step_id)
+        self.publish({"type": "narration", "id": nid, "session_id": narration["session_id"]})
+        return {"ok": True, "removed": removed, "step_count": len(have) - len(removed),
+                "url": self.url(narration["session_id"], nid)}
+
     def get(self, nid: str) -> dict | None:
         narration = self.db.narration(nid)
         if not narration:
@@ -272,12 +330,124 @@ class Narrator:
             "root": narration["root"], "base": narration["base"],
             "ref": narration["ref"], "url": self.url(narration["session_id"], nid),
             "steps": [
-                {"id": s["id"], "say": s["say"], "file": files.get(s["file_id"]), "lines": _lines_label(s),
+                {"id": s["id"], "position": s["position"], "say": s["say"], "file": files.get(s["file_id"]), "lines": _lines_label(s),
                  "starts": s["starts"], "side": s["side"], "chapter": s["chapter"], "audio": s["audio"],
+                 "exclude_from_video": bool(s["exclude_from_video"]),
+                 "preview": _card_preview(s["markdown"]) if s["file_id"] is None else None,
                  "parts": _stored_parts(s) and [{"say": part["say"], "lines": _lines_label(part)} for part in _stored_parts(s)]}
                 for s in steps
             ],
         }
+
+    # ---- one point ---------------------------------------------------------------------------
+
+    def get_step(self, nid: str, step_id: str, outline: bool = False, search: str | None = None,
+                 offset: int | None = None, limit: int | None = None) -> dict:
+        narration = self.db.narration(nid)
+        step = self.db.narration_step(nid, step_id) if narration else None
+        if not step:
+            return {"ok": False, "error": f"Unknown narration_id {nid!r} or step_id {step_id!r}. get_render lists the step ids."}
+        files = {f["id"]: f["path"] for f in self.db.narration_files(nid)}
+        asked = (outline) + (search is not None) + (offset is not None or limit is not None)
+        if step["file_id"] is not None:
+            if asked:
+                return {"ok": False, "error": "outline, search and offset/limit are only for a markdown card; a code point shows its own code."}
+            return {"ok": True, "step": _step_view(step, files)}
+        if asked > 1:
+            return {"ok": False, "error": "Use only one of outline, search, or offset/limit."}
+        markdown = step["markdown"]
+        try:
+            if outline:
+                part = editing.outline(markdown)
+            elif search is not None:
+                part = editing.search_lines(markdown, search)
+            elif asked:
+                part = editing.read_lines(markdown, offset or 1, limit or editing.DEFAULT_LIMIT)
+            elif len(markdown) <= editing.MAX_CHARS:
+                return {"ok": True, "step": _step_view(step, files)}
+            else:
+                part = editing.read_lines(markdown, 1, editing.DEFAULT_LIMIT)
+                part["note"] = (part.get("note", "") + " This card is long: use outline, search or offset/limit to read the rest.").strip()
+        except editing.EditError as error:
+            return {"ok": False, "error": str(error)}
+        return {"ok": True, "step_id": step_id, "total_lines": markdown.count("\n") + 1, **part}
+
+    async def update_step(self, nid: str, step_id: str, changes: dict, edits: list | None) -> dict:
+        """Changes only the fields given. The id, position and link stay; the whole change is checked, or nothing is saved."""
+        def fail(message):
+            return {"ok": False, "errors": [message]}
+
+        async with self.lock:
+            narration = self.db.narration(nid)
+            step = self.db.narration_step(nid, step_id) if narration else None
+            if not step:
+                return fail(f"Unknown narration_id {nid!r} or step_id {step_id!r}. get_render lists the step ids.")
+            before = step["markdown"]
+            try:
+                raw = self._changed(narration, step, changes, edits or [])
+            except StepError as error:
+                return fail(f"{_message(error)} Nothing was saved.")
+            except editing.EditError as error:
+                return fail(f"{error} Nothing was saved.")
+            rows, snapshots, failed = await asyncio.to_thread(self._check_batch, narration, [raw])
+            if failed is not None:
+                return fail(f"{failed['error']} Nothing was saved.")
+            if rows[0]["path"] is None and rows[0]["markdown"] != before:
+                try:
+                    bad = await self._check_cards(rows)
+                except CheckUnavailable as error:
+                    return fail(f"{error} Nothing was saved.")
+                if bad is not None:
+                    return fail(f"{bad['error']} Nothing was saved.")
+            reset_voice = rows[0]["say"] != step["say"]  # the voice is made again only when the spoken text changes
+            self.db.update_narration_step(nid, step_id, rows[0], snapshots, reset_voice)
+            if reset_voice:
+                self._enqueue_step(step_id, nid, step["position"])
+            self.publish({"type": "narration", "id": nid, "session_id": narration["session_id"]})
+            updated = self.db.narration_step(nid, step_id)
+            files = {f["id"]: f["path"] for f in self.db.narration_files(nid)}
+        result = {"ok": True, "step": _step_view(updated, files)}
+        if updated["markdown"] is not None and updated["markdown"] != before:
+            result["changed"] = editing.changed_lines(before or "", updated["markdown"])
+        return result
+
+    def _changed(self, narration: dict, step: dict, changes: dict, edits: list) -> dict:
+        """The point's full set of fields, with the changes applied, ready for the same checks add_steps uses."""
+        card = step["file_id"] is None
+        allowed = CARD_FIELDS if card else CODE_FIELDS
+        extra = sorted(set(changes) - allowed)
+        if extra:
+            kind = "a markdown card" if card else "a code point"
+            raise StepError(f"{', '.join(extra)} cannot change on {kind}. It takes: {', '.join(sorted(allowed))}.")
+        if edits and not card:
+            raise StepError("edits are only for a markdown card.")
+        if "markdown" in changes and edits:
+            raise StepError("Send markdown (the whole text) or edits (exact replacements), not both.")
+        if not changes and not edits:
+            raise StepError("Nothing to change: send at least one field.")
+        raw = {
+            "say": changes.get("say", step["say"]),
+            "chapter": (changes["chapter"] or None) if "chapter" in changes else step["chapter"],
+        }
+        if card:
+            if "markdown" in changes:
+                markdown = changes["markdown"]
+            else:
+                markdown = editing.apply_edits(step["markdown"], edits) if edits else step["markdown"]
+            raw.update(markdown=markdown, exclude_from_video=changes.get("exclude_from_video", bool(step["exclude_from_video"])))
+            return raw
+        files = {f["id"]: f["path"] for f in self.db.narration_files(narration["id"])}
+        stored = _stored_parts(step)
+        if stored and "say" in changes:
+            raise StepError("This point is voiced by its parts: send parts instead of say.")
+        parts = [{"say": p["say"], "lines": _lines_label(p), "starts": p.get("starts"), "ends": p.get("ends")}
+                 for p in stored] if stored else None
+        raw.update(file=files[step["file_id"]], lines=_lines_label(step), starts=step["starts"], ends=step["ends"],
+                   side=step["side"] or "new", parts=parts)
+        raw.update({key: changes[key] for key in ("file", "lines", "starts", "ends", "side", "parts") if key in changes})
+        if raw["parts"] is not None:
+            del raw["say"]  # a point with parts is voiced by them; its stored say is only their joined text
+        return raw
 
     # ---- audio -------------------------------------------------------------------------------
 
@@ -308,6 +478,9 @@ class Narrator:
     def requeue(self, nid: str) -> None:
         """Pending steps (after a restart) and failed steps get one more try per server run."""
         for step in self.db.narration_steps(nid):
+            if step["audio"] == "ready" and not tts.cache_path(self.audio_dir, tts.spoken_text(step["say"])).is_file():
+                self.db.set_narration_audio(nid, step["id"], "pending", None)  # swept after 7 days: made again from the text
+                step = {**step, "audio": "pending"}
             if step["audio"] == "pending":
                 self._enqueue_step(step["id"], nid, step["position"])
             elif step["audio"] == "failed" and step["id"] not in self.retried:
@@ -359,6 +532,7 @@ class Narrator:
             {"id": s["id"], "position": s["position"], "rev": s["rev"], "say": s["say"], "chapter": s["chapter"],
              "markdown": s["markdown"], "parts": _stored_parts(s),
              "side": s["side"], "file_id": s["file_id"], "start": s["start"], "end": s["end"], "audio": s["audio"],
+             "exclude_from_video": bool(s["exclude_from_video"]),
              "duration": s["duration"]}
             for s in self.db.changed_narration_steps(nid, since)
         ]
@@ -369,7 +543,9 @@ class Narrator:
         return {
             "id": nid, "session_id": narration["session_id"], "number": narration["number"],
             "title": narration["title"], "created_at": narration["created_at"],
-            "rev": narration["rev"], "steps": steps, "files": files, "compare": narration["base"] is not None,
+            "rev": narration["rev"], "steps": steps, "files": files,
+            # every current id, because `steps` holds only the changed ones: the page drops points not listed
+            "ids": [s["id"] for s in self.db.narration_steps(nid)], "compare": narration["base"] is not None,
         }
 
     def file_detail(self, nid: str, file_id: int) -> dict | None:
@@ -411,6 +587,21 @@ class Narrator:
             rows.append(row)
         return rows, snapshots, None
 
+    async def _check_cards(self, rows: list[dict]) -> dict | None:
+        """Every markdown card's diagrams and charts must render. The first bad card as {index, error}, or None."""
+        for index, row in enumerate(rows):
+            # only diagrams and charts can fail to render, so a card without them needs no browser
+            if row["path"] is None and row["markdown"] is not None and VIZ_FENCE.search(row["markdown"]):
+                errors = await self.check_markdown(row["markdown"])
+                if errors:
+                    first = errors[0]
+                    more = f" ({len(errors)} problems in this card; the first is shown)" if len(errors) > 1 else ""
+                    return {"index": index, "error": (
+                        f"Markdown card: the {first.get('type', 'block')} block {first.get('block', 0)} at line "
+                        f"{first.get('line', 1)} does not render: {first.get('message', 'invalid')}{more}"
+                    )}
+        return None
+
     def _check(self, narration: dict, top: str | None, raw: dict, snapshots: dict):
         nid, root = narration["id"], narration["root"]
         try:
@@ -426,7 +617,12 @@ class Narrator:
             extra = [name for name in ("lines", "starts", "ends", "side") if getattr(step, name) is not None]
             if extra:
                 raise StepError(f"A markdown card (no file) cannot have {', '.join(extra)}: {extra[0]}={getattr(step, extra[0])!r}.")
-            return {**common, "path": None, "start": None, "end": None, "side": None}, None
+            return {**common, "path": None, "start": None, "end": None, "side": None,
+                    "exclude_from_video": step.exclude_from_video}, None
+        if step.exclude_from_video:
+            raise StepError("exclude_from_video is only for a markdown card (no file).")
+        if not root:
+            raise StepError("A code point needs a root: start the render with the folder of the code.")
         if step.markdown is not None:
             raise StepError("markdown is only for a card without a file; a code step shows its own code.")
         missing = [name for name in ("lines", "starts", "ends") if getattr(step, name) is None]
@@ -461,7 +657,8 @@ class Narrator:
         _check_range(path, lines, start, end, note)
         _check_edge("starts", path, lines, step.starts, start, end, note)
         _check_edge("ends", path, lines, step.ends, start, end, note)
-        row = {**common, "path": path, "start": start, "end": end, "side": side, "starts": step.starts.strip()}
+        row = {**common, "path": path, "start": start, "end": end, "side": side, "starts": step.starts.strip(),
+               "ends": step.ends.strip()}
         if step.parts is not None:
             parts = check_parts(path, lines, step.parts, start, end, note)
             # the joined text is what is voiced and listed, so audio and captions work like any other point
@@ -574,12 +771,42 @@ def _model_message(error: ValidationError) -> str:
     return f"{field} {value}: {message}"
 
 
+def _call_bytes(steps: list[dict]) -> int:
+    """The text of a call in UTF-8 bytes: each point's markdown, say and parts' say."""
+    total = 0
+    for step in steps:
+        texts = [step.get("markdown"), step.get("say")]
+        if isinstance(step.get("parts"), list):
+            texts += [part.get("say") for part in step["parts"] if isinstance(part, dict)]
+        total += sum(len(text.encode()) for text in texts if isinstance(text, str))
+    return total
+
+
+def _card_preview(markdown: str | None) -> str | None:
+    """The first non-empty line, without its leading # marks and spaces."""
+    if markdown is None:
+        return None
+    for line in markdown.split("\n"):
+        text = line.strip().lstrip("#").strip()
+        if text:
+            return text[:80]
+    return ""
+
+
 def _preview(step: dict) -> str:
     """The start of a rejected point's words, so the agent can tell which one it was."""
     say = step.get("say")
     if say is None and isinstance(step.get("parts"), list) and step["parts"] and isinstance(step["parts"][0], dict):
         say = step["parts"][0].get("say")
     return str(say or "")[:80]
+
+
+def _step_view(s: dict, files: dict) -> dict:
+    return {
+        "id": s["id"], "position": s["position"], "say": s["say"], "markdown": s["markdown"], "parts": _stored_parts(s),
+        "file": files.get(s["file_id"]), "lines": _lines_label(s), "starts": s["starts"], "ends": s["ends"],
+        "side": s["side"], "chapter": s["chapter"], "exclude_from_video": bool(s["exclude_from_video"]), "audio": s["audio"],
+    }
 
 
 def _stored_parts(step: dict) -> list[dict] | None:

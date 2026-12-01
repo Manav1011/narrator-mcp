@@ -32,13 +32,14 @@ class Validator:
         await page.goto(self.base_url + "/validate", wait_until="load")
         return await page.evaluate("md => window.validate(md)", markdown)
 
-    async def _print(self, page, target: tuple[str, int]) -> bytes:
-        render_id, version, mode = target
-        await page.goto(f"{self.base_url}/print?id={render_id}&version={version}&theme={mode}")
+    async def _print(self, page, query: str) -> bytes:
+        await page.goto(f"{self.base_url}/print?{query}")
         await page.wait_for_selector("body[data-ready]")
         # one page as tall as the document; Chromium caps a PDF page at 200 inches (19200 px)
         # a few spare pixels so rounding never spills onto a second page
-        height = min(await page.evaluate("document.documentElement.scrollHeight") + 24, 19200)
+        height = await page.evaluate("document.documentElement.scrollHeight") + 24
+        if height > 19200:  # too tall for one PDF page: A4 pages, the rest flows onto the next ones
+            return await page.pdf(print_background=True, width="794px", height="1123px", prefer_css_page_size=False)
         return await page.pdf(print_background=True, width="794px", height=f"{height}px", prefer_css_page_size=False)
 
     async def _in_page(self, job, argument, timeout: float, **context_options):
@@ -76,9 +77,9 @@ class Validator:
     async def validate(self, markdown: str) -> list[dict]:
         return await self._in_page(self._check, markdown, TIMEOUT_SECONDS)
 
-    async def pdf(self, render_id: str, version: int, mode: str) -> bytes:
-        # viewport = A4 width at 96 dpi, so charts are laid out for the paper
-        return await self._in_page(self._print, (render_id, version, mode), PDF_TIMEOUT_SECONDS,
+    async def print_pdf(self, query: str) -> bytes:
+        """query is what the print page reads: a narration, or one of its markdown cards."""
+        return await self._in_page(self._print, query, PDF_TIMEOUT_SECONDS,
                                    viewport={"width": 794, "height": 1123})
 
     async def _discard(self):

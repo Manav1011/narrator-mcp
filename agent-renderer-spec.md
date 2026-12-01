@@ -1,3 +1,5 @@
+> **Partly out of date:** the `render`, `get_render` and `update_render` tools were removed. Everything is now a render made with `start_render`, `add_steps`, `get_render`, `get_step`, `update_step` and `remove_steps`. See the README for the current tools.
+
 # Agent Renderer: Build Spec (v1)
 
 "Agent Renderer" is a working name.

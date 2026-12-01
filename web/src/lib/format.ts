@@ -1,5 +1,4 @@
 import { toast } from 'sonner'
-import { renderUrl } from './data'
 
 export const pad = (n: number) => String(n).padStart(3, '0')
 export const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -23,23 +22,58 @@ export function byDay<T>(items: T[], date: (item: T) => string): [string, T[]][]
   return [...groups]
 }
 
-export async function copy(text: string, what: string) {
+/** Over plain http on a network address there is no navigator.clipboard, so the older copy event is used. */
+function copyByEvent(text: string) {
+  let filled = false
+  const fill = (e: ClipboardEvent) => {
+    e.clipboardData?.setData('text/plain', text)
+    e.preventDefault()
+    filled = true
+  }
+  document.addEventListener('copy', fill)
+  const ran = document.execCommand('copy')
+  document.removeEventListener('copy', fill)
+  return ran && filled
+}
+
+export async function copy(text: string, what: string, shown?: string) {
+  const done = () => toast.success(`${what} copied`, shown ? { description: shown, duration: 6000 } : { duration: 1500 })
   try {
     await navigator.clipboard.writeText(text)
-    toast.success(`${what} copied`, { duration: 1500 })
+    done()
   } catch {
-    toast.error(`Could not copy ${what.toLowerCase()}`)
+    if (copyByEvent(text)) done()
+    // the text is shown, so it can still be selected and copied by hand
+    else toast.error(`Could not copy ${what.toLowerCase()}`, { description: text, duration: 15000 })
   }
 }
 
-export async function downloadFile(renderId: string, version: number | undefined, kind: 'pdf' | 'markdown', mode: 'light' | 'dark') {
-  // the PDF is printed in the mode on screen; markdown has no colours
-  const url = renderUrl(renderId, version, kind === 'pdf' ? '/pdf' : '/markdown') + (kind === 'pdf' ? `${version ? '&' : '?'}theme=${mode}` : '')
+/** The link that opens only this render or narration, with an address other devices can reach. */
+export async function copyShareLink(id: string) {
+  const res = await fetch('/api/share-origin').catch(() => null)
+  const origin: string | null = res?.ok ? (await res.json()).origin : null
+  const link = `${origin ?? location.origin}/view/${encodeURIComponent(id)}`
+  await copy(link, 'Share link', link)
+}
+
+/** One markdown card of a narration, as a PDF or markdown file, the same way a render is downloaded. */
+export async function downloadCard(narrationId: string, stepId: string, kind: 'pdf' | 'markdown', mode: 'light' | 'dark') {
+  const base = `/api/narrations/${encodeURIComponent(narrationId)}/steps/${encodeURIComponent(stepId)}`
+  await saveFrom(kind === 'pdf' ? `${base}/pdf?theme=${mode}` : `${base}/markdown`, `${narrationId}.${kind === 'pdf' ? 'pdf' : 'md'}`)
+}
+
+/** A whole render or narration as one PDF or markdown file: every point in order. */
+export async function downloadRender(narrationId: string, kind: 'pdf' | 'markdown', mode: 'light' | 'dark') {
+  const base = `/api/narrations/${encodeURIComponent(narrationId)}`
+  await saveFrom(kind === 'pdf' ? `${base}/pdf?theme=${mode}` : `${base}/markdown`, `${narrationId}.${kind === 'pdf' ? 'pdf' : 'md'}`)
+}
+
+async function saveFrom(url: string, fallbackName: string) {
   const res = await fetch(url)
   if (!res.ok) throw new Error(`Request failed (${res.status})`)
   const link = document.createElement('a')
   link.href = URL.createObjectURL(await res.blob())
-  link.download = res.headers.get('content-disposition')?.match(/filename="(.+?)"/)?.[1] ?? `${renderId}.${kind === 'pdf' ? 'pdf' : 'md'}`
+  link.download = res.headers.get('content-disposition')?.match(/filename="(.+?)"/)?.[1] ?? fallbackName
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 10_000)
 }
