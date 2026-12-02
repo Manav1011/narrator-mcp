@@ -29,6 +29,7 @@ from validator import ValidationUnavailable, Validator
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("AGENT_RENDERER_PORT", "8790"))
 BASE_URL = f"http://{HOST}:{PORT}"
+PUBLIC_HOST = os.environ.get("AGENT_RENDERER_PUBLIC_HOST", "renderer-mcp.gj01.online")  # Cloudflare tunnel domain
 DIST = Path(__file__).parent / "web" / "dist"
 SHARED_ADDRESSES = ipaddress.ip_network("100.64.0.0/10")  # Tailscale's range, which Python does not call private
 MAX_MARKDOWN_BYTES = 200 * 1024
@@ -607,9 +608,13 @@ def local_network(address: str) -> bool:
 
 
 def own_host(host: str | None) -> bool:
-    """An IP address, localhost or this computer's name. A website that points its own domain name here
-    (DNS rebinding) to reach the server through the owner's browser is refused."""
-    name, _, port = (host or "").lower().rpartition(":")
+    """An IP address, localhost, this computer's name, or the public tunnel domain. A website that
+    points its own domain name here (DNS rebinding) to reach the server through the owner's browser
+    is refused."""
+    lowered = (host or "").lower()
+    if lowered == PUBLIC_HOST or lowered.startswith(f"{PUBLIC_HOST}:"):  # Cloudflare sends its hostname without a port
+        return True
+    name, _, port = lowered.rpartition(":")
     if port != str(PORT):
         return False
     machine = socket.gethostname().lower()
@@ -635,7 +640,11 @@ class LocalNetwork:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         host, origin = headers.get("host"), headers.get("origin")
         client = scope.get("client")
-        if not (client and local_network(client[0]) and own_host(host)) or origin not in (None, f"http://{host}"):
+        host_name = (host or "").lower().partition(":")[0]
+        # LAN devices, or visitors whose Host is the public tunnel domain (only Cloudflare sends that).
+        reached = host_name == PUBLIC_HOST or (client and local_network(client[0]))
+        allowed_origins = (None, f"http://{host}", f"https://{PUBLIC_HOST}", f"http://{PUBLIC_HOST}")
+        if not (reached and own_host(host)) or origin not in allowed_origins:
             return await PlainTextResponse("Forbidden", 403)(scope, receive, send)
 
         async def send_secured(message):
