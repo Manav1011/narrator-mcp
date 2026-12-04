@@ -23,6 +23,8 @@ MAX_CALL_BYTES = 2 * 1024 * 1024  # the text (markdown, say, parts' say) of one 
 CARD_FIELDS = {"say", "chapter", "markdown", "exclude_from_video"}  # what update_step may change on a markdown card
 CODE_FIELDS = {"say", "chapter", "parts", "file", "lines", "starts", "ends", "side"}  # and on a code point
 VOICE_AHEAD = 5  # the viewer's point and the next few are voiced before everything else
+VOICE_TRIES = 6  # voice attempts per step in one server run
+VOICE_RETRY_SECONDS = 15  # wait before retry n is this many seconds times n
 MAX_PARTS = 10
 MAX_FILE_BYTES = 1024 * 1024
 GIT_TIMEOUT = 20
@@ -185,7 +187,7 @@ class Narrator:
         self.waiting: dict[str, tuple] = {}  # step id -> (narration id, position, arrival order), not started yet
         self.arrivals = 0
         self.viewing: tuple = (None, 0)  # (narration id, position) the reader is on; the latest report wins
-        self.retried: set[str] = set()  # failed steps already retried in this server run
+        self.attempts: dict[str, int] = {}  # step id -> failed voice attempts in this server run
 
     def url(self, sid: str, nid: str) -> str:
         return f"{self.base_url}/s/{sid}/n/{nid}"
@@ -339,6 +341,71 @@ class Narrator:
             ],
         }
 
+    def find(self, query: str = "", root: str | None = None, session_id: str | None = None, limit: int = 10) -> dict:
+        """Renders and sessions that contain every word of the query, grouped by session. Title matches
+        come first, then names, then text inside; newest first within each. If nothing contains the words,
+        titles and session names with similar words are returned."""
+        words = query.casefold().split()
+        narrations, steps = self.db.search_rows()
+        sessions = {s["id"]: s for s in self.db.sessions()}
+        by_render: dict[str, list] = {}
+        for step in steps:
+            by_render.setdefault(step["narration_id"], []).append((step["id"], _step_texts(step)))
+        used = {n["session_id"] for n in narrations}
+        rows = narrations + [  # a session with no renders can still be found by its name
+            {"id": None, "session_id": s["id"], "title": "", "root": "", "created_at": s["created_at"], "updated_at": None}
+            for s in sessions.values() if s["id"] not in used
+        ]
+        if session_id:
+            rows = [r for r in rows if r["session_id"] == session_id]
+        if root:
+            top = os.path.normpath(root)
+            rows = [r for r in rows if r["root"] and (os.path.normpath(r["root"]) + os.sep).startswith(os.path.join(top, ""))]
+
+        def has_all(text):
+            return all(word in text.casefold() for word in words)
+
+        found = []
+        for row in rows:
+            name, points = sessions[row["session_id"]]["name"], by_render.get(row["id"], [])
+            head = f"{row['title']} {name}"
+            if has_all(row["title"]):
+                rank = 0
+            elif has_all(head):
+                rank = 1
+            elif has_all(" ".join([head, row["root"], *(text for _, texts in points for text in texts)])):
+                rank = 2
+            else:
+                continue
+            found.append((rank, row))
+        fuzzy = bool(words) and not found
+        if fuzzy:
+            for row in rows:
+                have = re.findall(r"\w+", f"{row['title']} {sessions[row['session_id']]['name']}".casefold())
+                if all(difflib.get_close_matches(word, have, n=1, cutoff=0.75) for word in words):
+                    found.append((0, row))
+        found.sort(key=lambda f: f[1]["updated_at"] or f[1]["created_at"], reverse=True)
+        found.sort(key=lambda f: f[0] if words else 0)
+
+        groups: dict[str, dict] = {}
+        for _, row in found[:limit]:
+            sid = row["session_id"]
+            group = groups.setdefault(sid, {
+                "session_id": sid, "name": sessions[sid]["name"], "agent": sessions[sid]["agent"],
+                "url": f"{self.base_url}/s/{sid}", "renders": []})
+            if row["id"] is None:
+                continue
+            matches = []
+            for step_id, texts in by_render.get(row["id"], []) if words and not fuzzy else []:
+                snippet = next((s for s in (_snippet(text, words) for text in texts) if s), None)
+                if snippet:
+                    matches.append({"step_id": step_id, "snippet": snippet})
+            group["renders"].append({
+                "narration_id": row["id"], "title": row["title"], "root": row["root"] or None,
+                "created_at": row["created_at"], "updated_at": row["updated_at"],
+                "url": self.url(sid, row["id"]), "matches": matches[:3]})
+        return {"ok": True, "total": len(found), "fuzzy": fuzzy, "sessions": list(groups.values())}
+
     # ---- one point ---------------------------------------------------------------------------
 
     def get_step(self, nid: str, step_id: str, outline: bool = False, search: str | None = None,
@@ -483,8 +550,7 @@ class Narrator:
                 step = {**step, "audio": "pending"}
             if step["audio"] == "pending":
                 self._enqueue_step(step["id"], nid, step["position"])
-            elif step["audio"] == "failed" and step["id"] not in self.retried:
-                self.retried.add(step["id"])
+            elif step["audio"] == "failed" and step["id"] not in self.attempts:  # failed before this run: try once
                 self._enqueue_step(step["id"], nid, step["position"])
 
     async def _work(self) -> None:
@@ -501,6 +567,11 @@ class Narrator:
                 except Exception as error:  # TTS down, ffmpeg missing, bad reply: the step is marked failed
                     duration, audio = None, "failed"
                     print(f"narration audio failed for {step_id}: {error}", file=sys.stderr, flush=True)
+                    tries = self.attempts[step_id] = self.attempts.get(step_id, 0) + 1
+                    if tries < VOICE_TRIES:  # back off, so the voice server has time to come up
+                        asyncio.get_running_loop().call_later(
+                            VOICE_RETRY_SECONDS * tries, self._enqueue_step, step_id, nid, step["position"]
+                        )
                 self.db.set_narration_audio(nid, step_id, audio, duration)
                 session_id = self.db.narration(nid)["session_id"]
                 self.publish({"type": "narration", "id": nid, "session_id": session_id, "step": step_id, "audio": audio})
@@ -799,6 +870,22 @@ def _preview(step: dict) -> str:
     if say is None and isinstance(step.get("parts"), list) and step["parts"] and isinstance(step["parts"][0], dict):
         say = step["parts"][0].get("say")
     return str(say or "")[:80]
+
+
+def _step_texts(step: dict) -> list[str]:
+    parts = _stored_parts(step) or []
+    texts = [step["chapter"], step["markdown"], step["say"], *(part["say"] for part in parts), step["path"]]
+    return [text for text in texts if text]
+
+
+def _snippet(text: str, words: list[str]) -> str | None:
+    """The first line containing one of the words, cut to a short piece around it."""
+    for line in text.split("\n"):
+        folded = line.casefold()
+        at = min((folded.find(w) for w in words if w in folded), default=-1)
+        if at >= 0:
+            return line[max(0, at - 60):at + 100].strip()
+    return None
 
 
 def _step_view(s: dict, files: dict) -> dict:

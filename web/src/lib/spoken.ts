@@ -6,22 +6,32 @@ import { audioUrl, type NarrationStep } from '@/lib/narration'
 /** Where playback is in this step's audio, or null when its audio is not the one loaded. */
 export type Clock = () => number | null
 
+// pauses already fetched, so a point fetched ahead has its word times on its first frame
+const fetched = new Map<string, Pause[]>()
+const NO_PAUSES: Pause[] = []
+
 /** The estimated time of every word, or null until the step's audio is ready. */
 export function useSpans(narrationId: string, step: NarrationStep | undefined): Span[] | null {
   const id = step?.id
   const ready = step?.audio === 'ready'
-  const [found, setFound] = useState<{ id: string; pauses: Pause[] }>()
+  const key = step && `${step.id}\n${step.say}` // changed words mean a new clip
+  const [answer, setAnswer] = useState<{ key: string; ok: boolean }>()
   useEffect(() => {
-    if (!id || !ready) return
+    if (!id || !key || !ready || fetched.has(key)) return
     let stale = false
     fetch(audioUrl(narrationId, id).replace(/audio$/, 'pauses'))
-      .then((res) => (res.ok ? res.json() : []))
-      .catch(() => []) // without pauses the words are spread over the whole clip
-      .then((pauses) => !stale && setFound({ id, pauses }))
+      .then(async (res) => {
+        if (!res.ok) throw new Error(String(res.status))
+        fetched.set(key, await res.json())
+        if (!stale) setAnswer({ key, ok: true })
+      })
+      .catch(() => !stale && setAnswer({ key, ok: false }))
     return () => void (stale = true)
-  }, [narrationId, id, ready])
+  }, [narrationId, id, key, ready])
 
-  const pauses = ready && found && found.id === id ? found.pauses : null
+  // without pauses (the request failed) the words are spread over the whole clip
+  const failed = answer?.key === key && answer?.ok === false
+  const pauses = ready && key ? fetched.get(key) ?? (failed ? NO_PAUSES : null) : null
   return useMemo(
     () => (pauses && step?.duration ? wordSpans(splitWords(step.say), step.duration, pauses) : null),
     [pauses, step?.say, step?.duration],

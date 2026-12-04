@@ -56,8 +56,8 @@ video_lock = asyncio.Lock()  # one video at a time: each runs its own browser an
 video_jobs: dict[str, dict] = {}  # narration id -> {state, progress, theme, error, task}
 # Keep each under 2048 characters: Claude Code is understood to truncate longer text.
 # Instructions say WHEN and WHAT FORMAT; the render description is the syntax reference.
-INSTRUCTIONS = """Agent Renderer shows your work in the user's browser. Everything is a RENDER: an ordered list of points.
-Each point is a markdown card (text on screen, and spoken) or a code point (a voiced walk-through of real code).
+INSTRUCTIONS = """Agent Renderer shows work in the user's browser. A RENDER is an ordered list of points.
+Each point is a markdown card or a code point (voiced walk-through of real code).
 - DOCUMENT: start_render with a title only, then add_steps with markdown cards. For something to READ:
   plans, reports, reviews, comparisons, docs, architecture.
 - CODE WALK-THROUGH: start_render with root (and base/ref for changes), then add_steps with code points,
@@ -65,23 +65,24 @@ Each point is a markdown card (text on screen, and spoken) or a code point (a vo
 A render never closes: add more later with add_steps on the same n_ id. get_render lists its points and their
 st_ ids; get_step reads one point; update_step changes only the fields you give; remove_steps takes out a point
 added by mistake.
+EXPLAINING CODE: whenever the user asks to explain code (a function, file or change), use a CODE WALK-THROUGH,
+even if it is long. Use a markdown document for code only if the user explicitly asks for markdown.
 Use one form for the same content, not both. If the user asks to render or narrate, do it. Otherwise render
-explanations, plans and reports longer than about 10 lines or with structure.
-Keep short answers, progress notes and questions for the user in the terminal.
+plans and reports longer than about 10 lines or with structure.
+Keep short answers and questions in the terminal.
 
 ONE SESSION PER CONVERSATION: call start_session once and reuse its session_id.
-A new task is NOT a new session; start another only if the user asks.
+A new task is not a new session.
 
-AFTER RENDERING, reply in the terminal in 1-2 lines with the link; do not repeat the content. If the tools
-are unavailable, answer in the terminal.
+AFTER RENDERING, reply in 1-2 terminal lines with the link only. If the tools are unavailable, answer in the terminal.
 
 CHANGING A POINT: get_render, get_step, then update_step with only the fields that change.
-Markdown edits are exact replacements, like a code editor: each old_text must match exactly once.
+Markdown edits: each old_text must match exactly once.
 
 DOCUMENTS: answer first, short sections, only what helps. Use the simplest form that fits: list
 for points or steps; table to compare; Mermaid for flows and relations; chart only for real numbers where trend
 or size matters (never invent them; label sample data); callout for a key risk; fenced code with
-only the relevant lines. Most need NO diagram. Never show the same information twice.
+only the relevant lines. Never show the same information twice.
 
 Never send secrets or personal data: everything is saved and local processes can read it."""
 
@@ -203,6 +204,14 @@ async def remove_steps(
     return await narrator.remove_steps(narration_id, step_ids)
 
 
+FIND_DESCRIPTION = """Find existing renders and sessions when you do not have their ids, e.g. "the render about the unified
+dashboard". Searches session names, render titles, chapters, card text, spoken text, code file paths and folders.
+Case is ignored and every word must appear, in any order; it is not a regex. If nothing contains the words, titles
+and session names with similar words are returned (fuzzy true). Use few, distinctive words.
+Results are grouped by session, best match first, with n_ ids, links and up to 3 matching points (st_ ids with a
+snippet). Then get_render or get_step. Finding an old session does not change which session you start renders in,
+unless the user asks."""
+
 GET_STEP_DESCRIPTION = """Read one point of a render: its say text, the markdown card text, parts, file, lines, starts,
 ends, side, chapter, exclude_from_video and voice status. Use it before update_step, so you copy the exact text.
 A markdown card up to 20,000 characters comes whole. Longer: the first 200 lines plus total_lines; then use ONE of
@@ -214,6 +223,16 @@ Markdown card: markdown (the whole text) or edits (exact replacements, like a co
 exactly once). Code point: say, or parts, or file/lines/starts/ends/side (send parts again when the range changes).
 Changing say makes the voice again. A field that does not fit the point type is refused. All or nothing: a refused
 change saves nothing. Returns the point and, for markdown, the changed lines."""
+
+
+@mcp.tool(description=FIND_DESCRIPTION)
+async def find(
+    query: Annotated[str, Field(max_length=300, description="Words to look for, in any order; empty lists the newest renders")] = "",
+    root: Annotated[str | None, Field(description="Only renders of code in this absolute folder or below it")] = None,
+    session_id: Annotated[str | None, Field(description="Only renders in this session")] = None,
+    limit: Annotated[int, Field(ge=1, le=50, description="Most renders to return")] = 10,
+) -> dict:
+    return narrator.find(query, root, session_id, limit)
 
 
 @mcp.tool(description=GET_RENDER_DESCRIPTION)
@@ -662,6 +681,7 @@ class LocalNetwork:
 
 if __name__ == "__main__":
     threading.Thread(target=sweep_forever, daemon=True).start()
+    tts.start_voice_server()
     print(f"Agent Renderer: {BASE_URL}   MCP: {BASE_URL}/mcp")
     if address := lan_address():
         print(f"On your local network: http://{address}:{PORT}")

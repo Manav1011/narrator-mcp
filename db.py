@@ -161,6 +161,15 @@ class DB:
             "FROM narrations n ORDER BY n.created_at DESC"
         )
 
+    def search_rows(self) -> tuple[list[dict], list[dict]]:
+        """Every render, and every point's searchable text, for find."""
+        return (
+            self._all("SELECT id, session_id, title, root, created_at, updated_at FROM narrations"),
+            self._all(
+                "SELECT s.id, s.narration_id, s.chapter, s.markdown, s.say, s.parts, f.path FROM narration_steps s "
+                "LEFT JOIN narration_files f ON f.id=s.file_id ORDER BY s.narration_id, s.position"),
+        )
+
     def moved_render(self, rid: str) -> dict | None:
         """Where an old render now lives: its narration and that narration's session."""
         rows = self._all(

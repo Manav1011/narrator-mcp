@@ -1,10 +1,14 @@
 """Narration voice: sends text to the local pocket-tts server, re-encodes it with ffmpeg and caches it."""
+import atexit
 import functools
 import hashlib
 import os
 import re
+import socket
 import subprocess
+import sys
 import tempfile
+import time
 import urllib.request
 import uuid
 import wave
@@ -15,6 +19,39 @@ VOICE = "alba"  # the narration voice; fixed
 
 def tts_url() -> str:
     return os.environ.get("TTS_URL", "http://localhost:8001/tts")
+
+
+POCKET_TTS_BIN = os.environ.get(
+    "POCKET_TTS_BIN",
+    str(Path.home() / "Documents/speech-to-text-research/.venv/bin/pocket-tts"),
+)
+
+
+def start_voice_server() -> subprocess.Popen | None:
+    """Start the pocket-tts server on TTS_URL's port unless something is already listening there."""
+    from urllib.parse import urlparse
+
+    parsed = urlparse(tts_url())
+    if parsed.hostname not in ("localhost", "127.0.0.1"):
+        return None  # a remote voice server is started by whoever runs it
+    port = parsed.port or 80
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            return None  # already running
+    if not Path(POCKET_TTS_BIN).is_file():
+        print(f"voice server not found at {POCKET_TTS_BIN}; narration audio will be unavailable", file=sys.stderr, flush=True)
+        return None
+    proc = subprocess.Popen([POCKET_TTS_BIN, "serve", "--port", str(port)])
+    atexit.register(proc.terminate)
+    deadline = time.monotonic() + 180  # the voice model takes a while to load
+    while time.monotonic() < deadline and proc.poll() is None:
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                break
+        time.sleep(1)
+    else:
+        print("voice server did not start; narration retries will keep trying", file=sys.stderr, flush=True)
+    return proc
 
 
 def spoken_text(say: str) -> str:

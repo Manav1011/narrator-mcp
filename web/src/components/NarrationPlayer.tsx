@@ -130,6 +130,7 @@ export function NarrationPlayer({ narrationId, sessionId, sessionName, tick, mod
   const parts = step?.parts ?? null
   const firsts = useMemo(() => (parts ? partStarts(parts.map((p) => p.say)) : []), [parts])
   const partSpans = useSpans(narrationId, parts ? step : undefined)
+  useSpans(narrationId, steps[idx + 1]?.parts ? steps[idx + 1] : undefined) // fetched ahead: no whole-block flash
   const part = useFollow(partSpans, clock, (word) => partOf(firsts, word))
   const focus = parts && part !== null ? parts[part] : null
   const words = step && (

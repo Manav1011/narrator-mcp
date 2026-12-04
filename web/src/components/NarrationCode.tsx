@@ -38,16 +38,24 @@ export function NarrationCode({
     [file.rows, step.side, focus],
   )
   const follow = spoken?.first ?? first
+  const followEnd = spoken?.last ?? last
+  const lastKey = useRef<string | null>(null)
 
   useLayoutEffect(() => {
     const fileChanged = lastFile.current !== file.id
     lastFile.current = file.id
     if (detached || follow < 0) return
     const target = box.current?.querySelector<HTMLElement>(`[data-row="${follow}"]`)
-    if (!box.current || !target) return
+    const end = box.current?.querySelector<HTMLElement>(`[data-row="${followEnd}"]`)
+    if (!box.current || !target || !end) return
+    const samePoint = lastKey.current === followKey
+    lastKey.current = followKey
+    // from part to part the code stays still while the spoken lines are comfortably in view
+    const { scrollTop, clientHeight } = box.current
+    if (samePoint && target.offsetTop >= scrollTop + 24 && end.offsetTop + end.offsetHeight <= scrollTop + clientHeight - 24) return
     const top = Math.max(0, target.offsetTop - box.current.clientHeight / 3)
     box.current.scrollTo({ top, behavior: fileChanged || reducedMotion() ? 'auto' : 'smooth' })
-  }, [followKey, detached, follow, file.id])
+  }, [followKey, detached, follow, followEnd, file.id])
 
   return (
     <div className="narr-file narr-fade">

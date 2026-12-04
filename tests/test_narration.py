@@ -1249,6 +1249,27 @@ async def reading_checks(client, sid, fx):
     ok("get_render shows position, exclude_from_video and preview; get_step outline, search, offset and the long card default")
 
 
+async def finding(client):
+    """find: words in any order, title before content, snippets, typo fallback, filters and the empty query."""
+    sid = (await call(client, "start_session", name="Zebra workspace", agent="Test"))["session_id"]
+    titled = (await make_doc(client, sid, "Quokka overview", "Plain text."))["narration_id"]
+    inside = await make_doc(client, sid, "Other notes", "# Notes\n\nThe overview of the quokka lives here.")
+    result = await call(client, "find", query="OVERVIEW quokka")
+    renders = result["sessions"][0]["renders"]
+    assert [r["narration_id"] for r in renders] == [titled, inside["narration_id"]] and result["fuzzy"] is False, result
+    assert renders[1]["matches"][0]["step_id"] == inside["steps"][0] and "quokka" in renders[1]["matches"][0]["snippet"], result
+    typo = await call(client, "find", query="quoka")
+    assert typo["fuzzy"] and typo["sessions"][0]["renders"][0]["narration_id"] == titled, typo
+    assert (await call(client, "find", query="qqqqzzzz"))["total"] == 0
+    newest = await call(client, "find", session_id=sid, limit=1)
+    assert newest["total"] == 2 and newest["sessions"][0]["renders"][0]["narration_id"] == inside["narration_id"], newest
+    assert (await call(client, "find", query="quokka", root="/nowhere"))["total"] == 0
+    empty = (await call(client, "start_session", name="Narwhal idle", agent="Test"))["session_id"]
+    lone = await call(client, "find", query="narwhal")
+    assert lone["sessions"][0]["session_id"] == empty and lone["sessions"][0]["renders"] == [], lone
+    ok("find: any word order, title first, snippets, typo fallback, filters, newest first, empty sessions")
+
+
 def fetch_raw(path: str) -> tuple[dict, bytes]:
     with urllib.request.urlopen(BASE + path, timeout=60) as res:
         return {k.lower(): v for k, v in res.headers.items()}, res.read()
@@ -1408,6 +1429,7 @@ async def run_all(db_path: str, fx: dict, fake: FakeVoice):
             await editing_steps(client, sid, fx)
             await diagram_checks(client, sid, fx)
             await reading_checks(client, sid, fx)
+            await finding(client)
             await document_checks(client, sid, fx)
             await robustness(client, sid, fx)
             await removing(client, sid, fx)

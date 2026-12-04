@@ -45,6 +45,7 @@ point (a voiced walk-through of real code). Its id is `n_`; each point has an `s
 | `start_session` | `name`, `agent?` | `session_id`, `url` |
 | `start_render` | `session_id`, `title`, `root?`, `base?`, `ref?` | `narration_id`, `url`. Leave out `root` for a document of markdown cards |
 | `add_steps` | `narration_id`, `steps` (1 to 20 per call and 2 MB of text, any number in total: `say`, `markdown?`, `exclude_from_video?`, `file?`, `lines?`, `starts?`, `ends?`, `side?`, `parts?`, `chapter?`) | `accepted`; or `failed` and `not_saved` |
+| `find` | `query?`, `root?`, `session_id?`, `limit?` | Matching renders grouped by session, with ids, links and snippets. Every word must appear; similar words in titles and names as a fallback. An empty query lists the newest |
 | `get_render` | `narration_id` | Title, url and every point with its `st_` id (no file contents) |
 | `get_step` | `narration_id`, `step_id` | One point's full text, for copying exact text |
 | `update_step` | `narration_id`, `step_id`, and only the fields that change: `say?`, `chapter?`, `markdown?`, `edits?` (exact replacements), `exclude_from_video?`, `parts?`, `file?`, `lines?`, `starts?`, `ends?`, `side?` | The point, and the changed lines for markdown. Refused changes save nothing |

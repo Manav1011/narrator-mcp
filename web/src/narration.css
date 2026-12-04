@@ -41,11 +41,11 @@
 .narr-fade{animation:narr-fade .25s ease-out}
 @keyframes narr-fade{from{opacity:0}to{opacity:1}}
 .narr-code{flex:1;min-width:0;overflow:auto;position:relative;font-family:var(--font-mono);font-size:13px;line-height:1.55;padding:8px 0;outline-offset:-2px}
-.narr-line{display:flex;align-items:flex-start;padding:0 14px 0 0;white-space:pre;position:relative;transition:opacity .15s;width:max-content;min-width:100%}
+.narr-line{display:flex;align-items:flex-start;padding:0 14px 0 0;white-space:pre;position:relative;transition:opacity .2s,background-color .2s;width:max-content;min-width:100%}
 .narr-num{width:44px;flex-shrink:0;text-align:right;padding-right:10px;color:var(--faint);user-select:none}
 .narr-line .narr-num + .narr-num{width:44px}
 .narr-sign{width:18px;flex-shrink:0;text-align:center;user-select:none}
-.narr-text{flex:1 0 auto;white-space:pre;color:var(--foreground)}
+.narr-text{flex:1 0 auto;white-space:pre;color:var(--foreground);transition:opacity .2s}
 .narr-line.is-lit{background:color-mix(in srgb, var(--primary) 12%, transparent)}
 .narr-line.is-lit::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--primary)}
 .narr-line.is-block{background:color-mix(in srgb, var(--primary) 4%, transparent)}
@@ -58,6 +58,11 @@
 .narr-line.is-del .narr-sign,.narr-line.is-del .narr-num{color:var(--red-text)}
 .narr-line.is-add{background:rgba(46,140,80,.16)}
 .narr-line.is-add .narr-sign{color:#3C9A5E}
+.narr-line::before{transition:background-color .2s,width .2s}
+/* with parts, the spoken lines get a wider bar, and spoken diff lines a deeper shade of their own colour */
+.narr-code:has(.is-block) .narr-line.is-lit::before{width:5px}
+.narr-code:has(.is-block) .narr-line.is-lit.is-add{background:rgba(46,140,80,.36)}
+.narr-code:has(.is-block) .narr-line.is-lit.is-del{background:rgba(215,53,53,.34)}
 .narr-code .hljs-keyword,.narr-code .hljs-built_in,.narr-code .hljs-literal,.narr-code .hljs-meta,.narr-code .hljs-selector-tag{color:var(--red-text)}
 .narr-code .hljs-string,.narr-code .hljs-number,.narr-code .hljs-attr{color:var(--muted-foreground)}
 .narr-code .hljs-comment{color:var(--faint);font-style:italic}
@@ -100,5 +105,5 @@
 }
 @media (prefers-reduced-motion: reduce){
   .narr-fade{animation:none}
-  .narr-line{transition:none}
+  .narr-line,.narr-line::before,.narr-text{transition:none}
 }
